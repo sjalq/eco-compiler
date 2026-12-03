@@ -410,6 +410,29 @@ if(ECO_SPAWN_HAVE_ADDCHDIR_NP)
     set_source_files_properties(${CMAKE_SOURCE_DIR}/runtime/src/platform/Spawn.cpp
         PROPERTIES COMPILE_DEFINITIONS ECO_SPAWN_HAVE_ADDCHDIR_NP=1)
 endif()
+# The backend artifact store's poison, concurrency, eviction and old-format
+# guarantees (plans/backend-artifact-cache.md). Standalone: it needs only
+# LLVMSupport, so it builds in seconds.
+add_executable(eco-artifact-cache-test
+    codegen/EcoArtifactCacheTest.cpp
+    ${CMAKE_SOURCE_DIR}/runtime/src/codegen/EcoArtifactCache.cpp)
+target_compile_features(eco-artifact-cache-test PRIVATE cxx_std_20)
+target_link_libraries(eco-artifact-cache-test PRIVATE LLVMSupport rapidcheck)
+add_custom_target(run-artifact-cache-test
+    COMMAND eco-artifact-cache-test
+    DEPENDS eco-artifact-cache-test
+    USES_TERMINAL)
+# EcoSplit's unit planning: membership is order-independent and edit-local.
+add_executable(eco-unit-plan-test
+    codegen/EcoUnitPlanTest.cpp
+    ${CMAKE_SOURCE_DIR}/runtime/src/codegen/EcoUnitPlan.cpp)
+target_compile_features(eco-unit-plan-test PRIVATE cxx_std_20)
+target_link_libraries(eco-unit-plan-test PRIVATE LLVMSupport rapidcheck)
+add_custom_target(run-unit-plan-test
+    COMMAND eco-unit-plan-test
+    DEPENDS eco-unit-plan-test
+    USES_TERMINAL)
+
 add_executable(mlir-equivalence
         mlir_equivalence_main.cpp
         ${CMAKE_SOURCE_DIR}/runtime/src/platform/Spawn.cpp

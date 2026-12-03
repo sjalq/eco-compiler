@@ -764,6 +764,8 @@ add_library(EcoNativeDriverStatic STATIC
     EcoNativeDriver.cpp
     EcoBackend.cpp
     EcoSplit.cpp  # plans/mlir-split-backend-05-ecosplit.md
+    EcoArtifactCache.cpp  # plans/backend-artifact-cache.md
+    EcoUnitPlan.cpp  # plans/backend-artifact-cache.md
     EcoPipeline.cpp
     LoweringStats.cpp
     EcoBootConfig.cpp
