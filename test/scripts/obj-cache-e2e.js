@@ -204,9 +204,14 @@ for (const e of edits) {
         gate(`edit ${e.name}: warm == cold`, same);
         const dirty = w.report.units.filter(u => u.outcome !== 'hit');
         const dirtyOps = dirty.reduce((a, u) => a + u.ops, 0);
-        table.push([e.name, String(w.report.units.length), String(count(w, 'hit')), String(dirty.length),
-            (100 * dirtyOps / Math.max(1, totalOps)).toFixed(1), same ? 'yes' : 'NO',
-            dirty.map(u => u.id.replace(/^eco\.units\.legacy:|^eco\.unit\.v1:/, '')).join(' ').slice(0, 60) || '-']);
+        if (manifestHit(w)) {
+            // The MLIR did not change at all: the whole-input manifest hit, no unit was looked at.
+            table.push([e.name, 'manifest hit', '-', '0', '0.0', same ? 'yes' : 'NO', '-']);
+        } else {
+            table.push([e.name, String(w.report.units.length), String(count(w, 'hit')), String(dirty.length),
+                (100 * dirtyOps / Math.max(1, totalOps)).toFixed(1), same ? 'yes' : 'NO',
+                dirty.map(u => u.id.replace(/^eco\.units\.legacy:|^eco\.unit\.v1:/, '')).join(' ').slice(0, 60) || '-']);
+        }
     } finally {
         fs.writeFileSync(file, orig);
     }
