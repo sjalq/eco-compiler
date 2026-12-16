@@ -50,6 +50,7 @@
 
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
+#include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/bit.h"
 #include <iterator>
 #include <optional>
@@ -473,6 +474,117 @@ static void combineReads(ArrayRef<CheckedRead> reads) {
     scf::YieldOp::create(b, loc, fallback);
 }
 
+// A tail loop has an extra iteration that computes its result, and may
+// allocate or call a continuation there. Separate that exit from the
+// repeating arm. A published array's projection and length can then be
+// read once, and the ordinary GC analysis can share the resolution too.
+//
+//   while (!done) { if (!(i < end)) finish else step }
+// becomes
+//   if (initial i < end) { lengths; while (i < end) step }
+//   finish
+//
+// The entry guard matters: the original loop may not read any array.
+// Only the integer comparison is copied. Every step keeps its own index
+// checks and evaluation order, even for a negative or wrapping index.
+static void hoistArrayLengths(scf::WhileOp loop) {
+    auto cond = loop.getConditionOp();
+    auto before = loop.getBeforeArguments(), after = loop.getAfterArguments();
+    auto notDone = cond.getCondition().getDefiningOp<arith::XOrIOp>();
+    if (!notDone || &loop.getBeforeBody()->front() != notDone || notDone->getNextNode() != cond ||
+        !matchPattern(notDone.getRhs(), m_One()) || !llvm::equal(cond.getArgs(), before))
+        return;
+    auto done = dyn_cast<BlockArgument>(notDone.getLhs());
+    if (!done || done.getOwner() != loop.getBeforeBody())
+        return;
+    unsigned flag = done.getArgNumber();
+
+    auto yield = loop.getYieldOp();
+    auto branch = dyn_cast_or_null<scf::IfOp>(yield->getPrevNode());
+    if (!branch || !llvm::equal(yield.getOperands(), branch.getResults()) ||
+        !matchPattern(loop.getInits()[flag], m_Zero()) ||
+        !matchPattern(branch.thenYield()->getOperand(flag), m_One()) ||
+        !matchPattern(branch.elseYield()->getOperand(flag), m_Zero()))
+        return;
+    auto test = negatedGuard<eco::IntLtOp>(branch);
+    if (!test || &loop.getAfterBody()->front() != test)
+        return;
+
+    // Only top-level reads in the step are guaranteed to execute on
+    // entry. Their array must come from outside the loop, possibly via
+    // a projection in the same block. Never hoist a builder's length.
+    llvm::SmallSetVector<Operation *, 4> hoist;
+    auto outside = [&](Value v) {
+        return !loop->isAncestor(v.getParentBlock()->getParentOp());
+    };
+    for (auto length : branch.elseBlock()->getOps<eco::SpanLengthOp>()) {
+        if (!length.getPublished() || length.getFamily() != eco::SpanFamily::Array)
+            continue;
+        if (!outside(length.getBuffer())) {
+            auto field = length.getBuffer().getDefiningOp<eco::CustomProjectOp>();
+            if (!field || field->getBlock() != branch.elseBlock() || !outside(field.getContainer()))
+                continue;
+            hoist.insert(field);
+        }
+        hoist.insert(length);
+    }
+    if (hoist.empty())
+        return;
+    // Restrict the step to straight-line scalar work, conditional reads
+    // and projections. No effects, calls, other loops or mutable spans.
+    if (branch.elseBlock()->walk([](Operation *op) {
+            if (isa<scf::IfOp, scf::YieldOp, eco::CustomProjectOp>(op))
+                return WalkResult::advance();
+            if (isa<eco::SpanCursorOp, eco::SpanLoadOp, eco::SpanLengthOp>(op))
+                return isMemoryEffectFree(op) ? WalkResult::advance() : WalkResult::interrupt();
+            if (op->getNumRegions() || !isPure(op) ||
+                !llvm::all_of(op->getResultTypes(), [](Type t) { return t.isIntOrFloat(); }))
+                return WalkResult::interrupt();
+            return WalkResult::advance();
+        }).wasInterrupted())
+        return;
+
+    auto loc = loop.getLoc();
+    auto compare = [&](OpBuilder &b, ValueRange args) {
+        IRMapping map;
+        map.map(after, args);
+        return b.clone(*test, map)->getResult(0);
+    };
+    OpBuilder b(loop);
+    auto guard = scf::IfOp::create(b, loc, loop.getResultTypes(), compare(b, loop.getInits()), true);
+    OpBuilder skip = OpBuilder::atBlockBegin(guard.elseBlock());
+    scf::YieldOp::create(skip, loc, loop.getInits());
+
+    // Finish on the last state (the initial one for an empty loop).
+    // Move the exit rather than duplicating it in the two entry arms.
+    Block *exit = branch.thenBlock();
+    for (auto [arg, result] : llvm::zip(after, guard.getResults()))
+        arg.replaceUsesWithIf(result, [&](OpOperand &use) {
+            return exit->findAncestorOpInBlock(*use.getOwner()) != nullptr;
+        });
+    loop->replaceAllUsesWith(branch.thenYield().getOperands());
+    auto &outer = loop->getBlock()->getOperations();
+    outer.splice(loop->getIterator(), exit->getOperations(), exit->begin(), branch.thenYield()->getIterator());
+
+    b.setInsertionPoint(cond);
+    cond.getConditionMutable().set(compare(b, before));
+    notDone.erase();
+    yield->setOperands(branch.elseYield().getOperands());
+    Block *step = branch.elseBlock();
+    loop.getAfterBody()->getOperations().splice(branch->getIterator(), step->getOperations(),
+                                               step->begin(), branch.elseYield()->getIterator());
+    Operation *neg = branch.getCondition().getDefiningOp();
+    branch.erase();
+    neg->erase();
+    test.erase();
+
+    for (Operation *op : hoist)
+        op->moveBefore(guard.thenBlock(), guard.thenBlock()->end());
+    loop->moveBefore(guard.thenBlock(), guard.thenBlock()->end());
+    b.setInsertionPointToEnd(guard.thenBlock());
+    scf::YieldOp::create(b, loc, loop.getResults());
+}
+
 static void combineAdjacentReads(Operation *top) {
     SmallVector<CheckedRead> reads;
     top->walk([&](eco::SpanLoadOp load) {
@@ -644,8 +756,9 @@ private:
             if (!load || !load.getPublished() || load.getResolved() ||
                 cast<eco::SpanCursorType>(load.getCursor().getType()).getFamily() != eco::SpanFamily::Array)
                 return;
-            // Only the same block and enclosing ifs, never sibling arms or
-            // an earlier iteration. Pre-order guarantees a preceding length.
+            // Only the same block and enclosing ifs or while loops. Pre-order
+            // guarantees a preceding length. collectsBetween rejects any
+            // enclosing loop that can collect, including on a back edge.
             while (op) {
                 if (auto len = lengths.lookup({op->getBlock(), load.getBuffer()})) {
                     if (!collectsBetween(len.getLength(), load))
@@ -653,7 +766,7 @@ private:
                     break;
                 }
                 op = op->getParentOp();
-                if (!isa_and_nonnull<scf::IfOp>(op))
+                if (!isa_and_nonnull<scf::IfOp, scf::WhileOp>(op))
                     break;
             }
         });
@@ -3198,6 +3311,7 @@ struct SpanToLLVMPass : public PassWrapper<SpanToLLVMPass, OperationPass<ModuleO
             SpanGCSafety gcSafety(symTable);
             for (size_t i = lo; i < hi; ++i) {
                 combineAdjacentReads(spanTops[i]);
+                spanTops[i]->walk(hoistArrayLengths);
                 if (failed(gcSafety.run(spanTops[i]))) {
                     anyFailed.store(true, std::memory_order_relaxed);
                     return;
