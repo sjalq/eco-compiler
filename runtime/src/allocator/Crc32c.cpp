@@ -15,6 +15,10 @@
 #define ECO_CRC32C_X86 1
 #include <cpuid.h>
 #include <immintrin.h>
+#elif defined(__aarch64__) && defined(__ARM_FEATURE_CRC32) && defined(__ARM_FEATURE_CRYPTO)
+#define ECO_CRC32C_ARM64 1
+#include <arm_acle.h>
+#include <arm_neon.h>
 #endif
 
 namespace Elm::crc32c {
@@ -238,6 +242,103 @@ ECO_HW uint32_t runHw(const Hw& h, const S& s, uint32_t state, size_t L) {
 
 #endif // ECO_CRC32C_X86
 
+#ifdef ECO_CRC32C_ARM64
+
+struct ArmHw {
+    uint32_t hatPow[64];
+    uint32_t k3a = 0, k3b = 0;
+};
+
+ArmHw makeArmHw() {
+    ArmHw h;
+    const uint32_t xinv = (kPoly << 1) | 1u;
+    uint32_t xneg33 = kOne;
+    for (int i = 0; i < 33; ++i) xneg33 = mulmod(xneg33, xinv);
+    auto hat = [&](uint32_t v) { return mulmod(v, xneg33); };
+    for (int k = 0; k < 64; ++k) h.hatPow[k] = hat(powx(1ull << k));
+    h.k3a = hat(powx(512));
+    h.k3b = hat(powx(256));
+    return h;
+}
+
+const ArmHw& armHw() {
+    static const ArmHw h = makeArmHw();
+    return h;
+}
+
+// Carry-less multiply reduced by hardware CRC32C: M(a, b) = a * b * x^33 mod P.
+inline uint32_t armM(uint32_t a, uint32_t b) {
+    const poly128_t prod = vmull_p64(static_cast<poly64_t>(a), static_cast<poly64_t>(b));
+    return __crc32cd(0u, static_cast<uint64_t>(prod));
+}
+
+uint32_t armShift(const ArmHw& h, uint32_t c, uint64_t bits) {
+    if (!bits) return c;
+    uint32_t k = h.hatPow[__builtin_ctzll(bits)];
+    bits &= bits - 1;
+    while (bits) {
+        k = armM(k, h.hatPow[__builtin_ctzll(bits)]);
+        bits &= bits - 1;
+    }
+    return armM(c, k);
+}
+
+struct ArmUnits16 {
+    const uint8_t* b;
+    inline uint64_t ld8(size_t o) const {
+        uint64_t w;
+        std::memcpy(&w, b + o, 8);
+        return w;
+    }
+    inline uint32_t tail(uint32_t c, size_t o, size_t L) const {
+        if (L - o >= 4) {
+            uint32_t w;
+            std::memcpy(&w, b + o, 4);
+            c = __crc32cw(c, w);
+            o += 4;
+        }
+        if (L - o >= 2) {
+            uint16_t w;
+            std::memcpy(&w, b + o, 2);
+            c = __crc32ch(c, w);
+        }
+        return c;
+    }
+};
+
+struct ArmUnits8 {
+    const uint8_t* b;
+    inline uint64_t ld8(size_t o) const {
+        uint32_t w;
+        std::memcpy(&w, b + o / 2, 4);
+        return widen4(w);
+    }
+    inline uint32_t tail(uint32_t c, size_t o, size_t L) const {
+        for (; o < L; o += 2) c = __crc32ch(c, static_cast<uint16_t>(b[o / 2]));
+        return c;
+    }
+};
+
+template <class S>
+uint32_t runArmHw(const ArmHw& h, const S& s, uint32_t state, size_t L) {
+    uint32_t c = state;
+    size_t o = 0;
+    while (L - o >= 96) {
+        uint32_t c1 = 0, c2 = 0;
+        for (size_t i = 0; i < 32; i += 8) {
+            c = __crc32cd(c, s.ld8(o + i));
+            c1 = __crc32cd(c1, s.ld8(o + 32 + i));
+            c2 = __crc32cd(c2, s.ld8(o + 64 + i));
+        }
+        c = armM(c, h.k3a) ^ armM(c1, h.k3b) ^ c2;
+        o += 96;
+    }
+    for (; o + 8 <= L; o += 8) c = __crc32cd(c, s.ld8(o));
+    return s.tail(c, o, L);
+}
+
+#endif // ECO_CRC32C_ARM64
+
 } // namespace
 
 uint32_t update16Portable(uint32_t c, const uint16_t* units, size_t n) {
@@ -277,6 +378,8 @@ uint32_t update16(uint32_t state, const uint16_t* units, size_t n) {
     if (n == 0) return state;
 #ifdef ECO_CRC32C_X86
     if (const Hw* h = hw()) return runHw(*h, Units16{reinterpret_cast<const uint8_t*>(units)}, state, 2 * n);
+#elif defined(ECO_CRC32C_ARM64)
+    return runArmHw(armHw(), ArmUnits16{reinterpret_cast<const uint8_t*>(units)}, state, 2 * n);
 #endif
     return update16Portable(state, units, n);
 }
@@ -285,6 +388,8 @@ uint32_t update8(uint32_t state, const uint8_t* bytes, size_t n) {
     if (n == 0) return state;
 #ifdef ECO_CRC32C_X86
     if (const Hw* h = hw()) return runHw(*h, Units8{bytes}, state, 2 * n);
+#elif defined(ECO_CRC32C_ARM64)
+    return runArmHw(armHw(), ArmUnits8{bytes}, state, 2 * n);
 #endif
     return update8Portable(state, bytes, n);
 }
@@ -292,6 +397,8 @@ uint32_t update8(uint32_t state, const uint8_t* bytes, size_t n) {
 uint32_t combine(uint32_t a, uint32_t b, uint64_t nb) {
 #ifdef ECO_CRC32C_X86
     if (const Hw* h = hw()) return shiftHw(*h, a ^ kEmpty, 16 * nb) ^ b;
+#elif defined(ECO_CRC32C_ARM64)
+    return armShift(armHw(), a ^ kEmpty, 16 * nb) ^ b;
 #endif
     return combinePortable(a, b, nb);
 }
@@ -299,6 +406,8 @@ uint32_t combine(uint32_t a, uint32_t b, uint64_t nb) {
 bool hardware() {
 #ifdef ECO_CRC32C_X86
     return hw() != nullptr;
+#elif defined(ECO_CRC32C_ARM64)
+    return true;
 #else
     return false;
 #endif

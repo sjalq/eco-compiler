@@ -136,7 +136,40 @@ inline void initHeaderForTag(Header* hdr, Tag tag, size_t size) {
         GC_STATS_TLH_RECORD_ALLOC(size, tag);
         return;
     }
-    initHeaderForTagSlow(hdr, tag, size);
+    switch (tag) {
+        case Tag_Cons:
+        case Tag_Tuple2:
+        case Tag_Tuple3:
+        case Tag_Int:
+        case Tag_Float:
+        case Tag_Char:
+        case Tag_ByteBuffer:
+        case Tag_ByteBufferSlice:
+        case Tag_Array: {
+            zeroNewObject(hdr, size);
+            Header h{};
+            h.tag = tag;
+            h.size = static_cast<u32>(size);
+            std::memcpy(hdr, &h, sizeof(Header));
+            GC_STATS_TLH_RECORD_ALLOC(size, tag);
+            return;
+        }
+        case Tag_StringSlice:
+        case Tag_StringRope:
+        case Tag_StringUtf8View:
+        case Tag_Hashed: {
+            zeroNewObject(hdr, size);
+            Header h{};
+            h.tag = tag;
+            h.size = 0;
+            std::memcpy(hdr, &h, sizeof(Header));
+            GC_STATS_TLH_RECORD_ALLOC(size, tag);
+            return;
+        }
+        default:
+            initHeaderForTagSlow(hdr, tag, size);
+            return;
+    }
 }
 
 // Returns the byte size of a Custom (when `tag` is `Tag_Custom`) or else a Record with `n` fields: the fixed part,
