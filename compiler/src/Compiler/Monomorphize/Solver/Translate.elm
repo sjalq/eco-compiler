@@ -7147,6 +7147,11 @@ specializeDtPath root path s0 =
 {-| Translates a destructor: its path is typed from the root's bound type
 (`specializePath`) and its type is classified.
 
+Like a field access, a pattern can have a narrower record type than the
+value it reads. A local function matching `Just r` and using `r.x` may
+only mention `x` in its inferred type. The path knows the other fields
+of the actual record, which determine the index of `x` (`MONO_007`).
+
 With LSS on and a ⊤ in the classified type, the classified type is enriched
 with the lambda sets of the type projected down the path from the root
 (`Mono.enrichAnnotations`), which can carry sets that came in through the
@@ -7162,17 +7167,23 @@ specializeDestructor (TOpt.Destructor name path meta) s0 =
             case classifyAs Mono.tkClassDestr meta.tipe sP of
                 ( monoType0, sD ) ->
                     let
+                        pathType =
+                            Mono.getMonoPathType monoPath
+
                         monoType =
-                            if not (sD.env.lss.enabled && Mono.hasTopAnno monoType0) then
+                            if recordKeySubset monoType0 pathType then
+                                pathType
+
+                            else if not (sD.env.lss.enabled && Mono.hasTopAnno monoType0) then
                                 monoType0
 
                             else
-                                Mono.enrichAnnotations monoType0 (Mono.getMonoPathType monoPath)
+                                Mono.enrichAnnotations monoType0 pathType
 
                         sD1 =
                             destrBNowCensus monoType0
                                 monoPath
-                                (destrAnnoCensus monoType0 (Mono.getMonoPathType monoPath) sD)
+                                (destrAnnoCensus monoType0 pathType sD)
                     in
                     ( Mono.MonoDestructor name monoPath monoType, sD1 )
 
