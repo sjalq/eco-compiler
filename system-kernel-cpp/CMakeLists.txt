@@ -325,7 +325,7 @@ target_link_libraries(EcoSystem_Dom PRIVATE ElmKernel_VirtualDom)
 # kernel (plans/retire-jsarray2.md).
 eco_system_module(FNV          POSIX
     src/eco-system/FNV/FNVExports.cpp)
-# Cryptographic hashing (Crypto.Hash): SHA-256 on OpenSSL EVP (POSIX) or
+# Cryptographic hashing (Crypto): SHA-256 on OpenSSL EVP (POSIX) or
 # portable FIPS 180-4 (Windows). OpenSSL is already on every POSIX AOT link.
 eco_system_module(Crypto       POSIX
     src/eco-system/Crypto/CryptoExports.cpp)

@@ -18,7 +18,7 @@ exceeding the large-object threshold on both native and JS backends.
 import Bytes exposing (Bytes, Endianness(..))
 import Bytes.Decode as BD
 import Bytes.Encode as BE
-import Crypto.Hash
+import Crypto
 import FlatArray exposing (FlatArray)
 import Stream
 import System
@@ -138,16 +138,16 @@ main =
                 largeOk =
                     Bytes.width largeBe == 4096 * 8
                         && largeDec == Just largeArr
-                        && (Maybe.map (FlatArray.toBytesFloat64 BE >> Crypto.Hash.sha256Hex) largeDec == Just (Crypto.Hash.sha256Hex largeBe))
+                        && (Maybe.map (FlatArray.toBytesFloat64 BE >> Crypto.sha256Hex) largeDec == Just (Crypto.sha256Hex largeBe))
                         && Bytes.width largeLe == 4096 * 8
                         && largeLeDec == Just largeArr
-                        && (Maybe.map (FlatArray.toBytesFloat64 LE >> Crypto.Hash.sha256Hex) largeLeDec == Just (Crypto.Hash.sha256Hex largeLe))
+                        && (Maybe.map (FlatArray.toBytesFloat64 LE >> Crypto.sha256Hex) largeLeDec == Just (Crypto.sha256Hex largeLe))
 
                 lines =
                     [ "be-roundtrip: " ++ boolString (beDec == Just arr)
                     , "le-roundtrip: " ++ boolString (leDec == Just arr)
-                    , "be-matches-encoder: " ++ boolString (Crypto.Hash.sha256Hex beFast == Crypto.Hash.sha256Hex beRef)
-                    , "le-matches-encoder: " ++ boolString (Crypto.Hash.sha256Hex leFast == Crypto.Hash.sha256Hex leRef)
+                    , "be-matches-encoder: " ++ boolString (Crypto.sha256Hex beFast == Crypto.sha256Hex beRef)
+                    , "le-matches-encoder: " ++ boolString (Crypto.sha256Hex leFast == Crypto.sha256Hex leRef)
                     , "slice-decode: " ++ boolString (sliceDec == Just arr && sliceOffDec == Just arr && unalignedDec == Just arr)
                     , "empty-ok: " ++ boolString emptyOk
                     , "bounds-ok: " ++ boolString boundsOk

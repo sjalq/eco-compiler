@@ -1,6 +1,6 @@
 module CryptoHashTest exposing (main)
 
-{-| `Crypto.Hash.sha256` and `Crypto.Hash.sha256Hex` checked against official
+{-| `Crypto.sha256` and `Crypto.sha256Hex` checked against official
 NIST FIPS 180-4 SHA-256 test vectors, block-boundary lengths (55, 56, 64),
 copied and sliced `Bytes` views, and large buffers on both native and JS
 backends.
@@ -23,7 +23,7 @@ import Bitwise
 import Bytes exposing (Bytes)
 import Bytes.Decode as BD
 import Bytes.Encode as BE
-import Crypto.Hash
+import Crypto
 import Stream
 import System
 
@@ -102,10 +102,10 @@ main =
                     encodeStr "abc"
 
                 rawAbc =
-                    Crypto.Hash.sha256 abcBytes
+                    Crypto.sha256 abcBytes
 
                 hexAbc =
-                    Crypto.Hash.sha256Hex abcBytes
+                    Crypto.sha256Hex abcBytes
 
                 paddedAbc =
                     encodeStr (String.repeat 128 "x" ++ "abc" ++ String.repeat 128 "y")
@@ -120,17 +120,17 @@ main =
                     sliceBytes 128 56 paddedLen56
 
                 lines =
-                    [ "empty: " ++ Crypto.Hash.sha256Hex emptyBytes
+                    [ "empty: " ++ Crypto.sha256Hex emptyBytes
                     , "abc: " ++ hexAbc
-                    , "nist448: " ++ Crypto.Hash.sha256Hex (encodeStr "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
-                    , "len55: " ++ Crypto.Hash.sha256Hex (encodeStr (String.repeat 55 "a"))
-                    , "len56: " ++ Crypto.Hash.sha256Hex (encodeStr (String.repeat 56 "a"))
-                    , "len64: " ++ Crypto.Hash.sha256Hex (encodeStr (String.repeat 64 "a"))
-                    , "million-a-1000: " ++ Crypto.Hash.sha256Hex (encodeStr (String.repeat 1000 "a"))
+                    , "nist448: " ++ Crypto.sha256Hex (encodeStr "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq")
+                    , "len55: " ++ Crypto.sha256Hex (encodeStr (String.repeat 55 "a"))
+                    , "len56: " ++ Crypto.sha256Hex (encodeStr (String.repeat 56 "a"))
+                    , "len64: " ++ Crypto.sha256Hex (encodeStr (String.repeat 64 "a"))
+                    , "million-a-1000: " ++ Crypto.sha256Hex (encodeStr (String.repeat 1000 "a"))
                     , "raw-len: " ++ String.fromInt (Bytes.width rawAbc)
                     , "raw-matches-hex: " ++ boolString (bytesToHex rawAbc == hexAbc)
-                    , "slice-abc: " ++ Crypto.Hash.sha256Hex slicedAbc
-                    , "slice-len56: " ++ Crypto.Hash.sha256Hex slicedLen56
+                    , "slice-abc: " ++ Crypto.sha256Hex slicedAbc
+                    , "slice-len56: " ++ Crypto.sha256Hex slicedLen56
                     ]
             in
             Stream.logLine (String.join "\n" lines) env.stdout

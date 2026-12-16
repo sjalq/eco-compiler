@@ -1,8 +1,8 @@
 kernel,file,sha256,audited
 Eco.Crash.crash,eco-kernel-cpp/src/eco-kernel/Crash.cpp,cc5091c127b965ecd548e25a2e9fc9d98964a9d5d0bab41aebd0012ea70063ca,2026-12-08T15:16:18
 Eco.Crash.crash,eco-kernel-cpp/src/eco-kernel/CrashExports.cpp,a4f698ee21a6561772520ab0b6c8a841e7783394defb3d047878e25ff54a69c2,2026-12-08T15:16:18
-Eco.Crypto.sha256,system-kernel-cpp/src/eco-system/Crypto/CryptoExports.cpp,00f2af39087e518be91e7403bb93f0c16dcae040f6c87d9d2c363280572ce98b,2026-12-16T14:55:47
-Eco.Crypto.sha256Hex,system-kernel-cpp/src/eco-system/Crypto/CryptoExports.cpp,00f2af39087e518be91e7403bb93f0c16dcae040f6c87d9d2c363280572ce98b,2026-12-16T14:55:47
+Eco.Crypto.sha256,system-kernel-cpp/src/eco-system/Crypto/CryptoExports.cpp,f5a573821b13371348f3c9da62458a8c119fc46e9ed2691fa7d3715e8ec53005,2026-12-16T14:55:47
+Eco.Crypto.sha256Hex,system-kernel-cpp/src/eco-system/Crypto/CryptoExports.cpp,f5a573821b13371348f3c9da62458a8c119fc46e9ed2691fa7d3715e8ec53005,2026-12-16T14:55:47
 Eco.FlatArray.decodeFloat64Array,system-kernel-cpp/src/eco-system/FlatArray/FlatArrayExports.cpp,186a633938df946c510b8eb170cf0cfe5d50b6dea8df0c8e40382b8c25eb6a42,2026-12-16T14:49:27
 Eco.FlatArray.encodeFloat64Array,system-kernel-cpp/src/eco-system/FlatArray/FlatArrayExports.cpp,186a633938df946c510b8eb170cf0cfe5d50b6dea8df0c8e40382b8c25eb6a42,2026-12-16T14:49:27
 Eco.FNV.hash,runtime/src/allocator/ValueHash.cpp,d4cee7b88d82a4dd36828a2bdcec71933829d3f45ead8f74b0a6cf30df53ef3b,2026-12-08T20:16:48

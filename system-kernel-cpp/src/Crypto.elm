@@ -1,4 +1,4 @@
-module Crypto.Hash exposing (sha256, sha256Hex)
+module Crypto exposing (sha256, sha256Hex)
 
 {-| Cryptographic hash functions over `Bytes`.
 

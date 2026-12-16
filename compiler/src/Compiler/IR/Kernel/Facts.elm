@@ -568,20 +568,24 @@ rows =
         }
       )
     , ( ( "Eco", "Crypto", "sha256" )
-        -- Crypto.Hash.sha256: reads the Bytes payload into a 32-byte stack digest and
-        -- allocates one 32-byte ByteBuffer.
+        -- Crypto.sha256: reads the Bytes payload into a 32-byte stack digest (OpenSSL
+        -- EVP_Digest allocates EVP_MD_CTX on the C heap on POSIX) and allocates one
+        -- 32-byte ByteBuffer.
       , { auditedPure
             | params = [ PBorrowed ]
             , gcAlloc = GcFixed 1
+            , cppAlloc = True
             , evidence = "system-kernel-cpp/src/eco-system/Crypto/CryptoExports.cpp:Eco_Kernel_Crypto_sha256"
         }
       )
     , ( ( "Eco", "Crypto", "sha256Hex" )
-        -- Crypto.Hash.sha256Hex: reads the Bytes payload into a 32-byte stack digest,
-        -- formats into stack u8[64]/u16[64], and allocates one 64-character lowercase hex String.
+        -- Crypto.sha256Hex: reads the Bytes payload into a 32-byte stack digest (OpenSSL
+        -- EVP_Digest allocates EVP_MD_CTX on the C heap on POSIX), formats into stack
+        -- u8[64]/u16[64], and allocates one 64-character lowercase hex String.
       , { auditedPure
             | params = [ PBorrowed ]
             , gcAlloc = GcFixed 1
+            , cppAlloc = True
             , evidence = "system-kernel-cpp/src/eco-system/Crypto/CryptoExports.cpp:Eco_Kernel_Crypto_sha256Hex"
         }
       )

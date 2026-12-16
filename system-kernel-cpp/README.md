@@ -69,7 +69,7 @@ an HTTP client, use [elm/http](https://package.elm-lang.org/packages/elm/http/la
   (`FNV.hash` underneath: `src/eco-system/FNV/FNVExports.cpp`, and `src/Eco/Kernel/FNV.js` in
   JavaScript), so that hashing it again, or anything built from it, walks nothing. The hash itself is
   never shown: `==`, `HashedSet`, `HashedDict`, `SeqDict`, `SeqSet` and `Kv` use it.
-- `Crypto.Hash`: FIPS 180-4 SHA-256 cryptographic digests (`sha256` and `sha256Hex`) over `Bytes`,
+- `Crypto`: FIPS 180-4 SHA-256 cryptographic digests (`sha256` and `sha256Hex`) over `Bytes`,
   backed by `EcoSystem_Crypto` (`src/eco-system/Crypto/CryptoExports.cpp` using OpenSSL EVP on POSIX
   and a portable FIPS 180-4 implementation on Windows, and `src/Eco/Kernel/Crypto.js` on Node).
 

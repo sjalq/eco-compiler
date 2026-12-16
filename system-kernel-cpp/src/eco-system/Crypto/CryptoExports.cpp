@@ -1,16 +1,16 @@
 //===- CryptoExports.cpp - C exports of Eco.Kernel.Crypto -----------------===//
 //
-// `Crypto.Hash.sha256 : Bytes -> Bytes` and
-// `Crypto.Hash.sha256Hex : Bytes -> String` compute the FIPS 180-4 SHA-256
+// `Crypto.sha256 : Bytes -> Bytes` and
+// `Crypto.sha256Hex : Bytes -> String` compute the FIPS 180-4 SHA-256
 // digest of any Bytes value (flat ByteBuffer, large byte buffer, slice, or the
 // Empty constant).
 //
 // On POSIX builds OpenSSL EVP (`EVP_Digest` with `EVP_sha256()`) is used
 // (libcrypto is already linked into native AOT executables and tests for
-// TLS/WebSockets), enabling ARMv8-CE and x86 SHA-NI / AVX2 acceleration, with
-// the self-contained FIPS 180-4 implementation as a zero-allocation fallback.
-// On Windows the self-contained FIPS 180-4 implementation runs directly with no
-// extra link dependencies.
+// TLS/WebSockets), enabling ARMv8-CE and x86 SHA-NI / AVX2 acceleration (note
+// `EVP_Digest` allocates an internal `EVP_MD_CTX` on the C heap, so `Facts.elm`
+// records `cppAlloc = True`). On Windows and as a fallback, the self-contained
+// FIPS 180-4 implementation runs directly with stack buffers only.
 //
 // GC safety: the input Bytes view is hashed completely into a 32-byte stack
 // buffer BEFORE allocating the output ByteBuffer or String, so no raw pointer

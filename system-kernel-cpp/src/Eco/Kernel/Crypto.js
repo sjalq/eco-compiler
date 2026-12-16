@@ -2,7 +2,7 @@
 
 */
 
-// Crypto.Hash for the JavaScript backend: FIPS 180-4 SHA-256 over a Bytes DataView
+// Crypto for the JavaScript backend: FIPS 180-4 SHA-256 over a Bytes DataView
 // using Node's crypto module. The native kernel is src/eco-system/Crypto/CryptoExports.cpp.
 
 function _Crypto_sha256(bytes) {

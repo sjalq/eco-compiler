@@ -42,6 +42,7 @@
 #include <libproc.h>
 #include <mach-o/dyld.h>
 #include <sys/param.h>
+#include <sys/proc.h>
 #include <sys/sysctl.h>
 #endif
 #if !defined(_WIN32)
@@ -174,6 +175,12 @@ char** environment() {
 #endif
 }
 
+enum class PidProbeState {
+    Alive,
+    Dead,
+    Unknown,
+};
+
 #if defined(__APPLE__)
 // Formats `sec` in C/UTC locale matching `LC_ALL=C TZ=UTC /bin/ps -o lstart=`.
 std::string formatUtcLstart(time_t sec) {
@@ -195,42 +202,60 @@ std::string formatUtcLstart(time_t sec) {
     return {};
 }
 
-// Queries a macOS process's start token without allocating on the Elm heap. Sets `exists` to whether
-// a live process with `pid` exists (returning an empty token if it exists but its start time cannot be read).
-std::string darwinProcessStart(pid_t pid, bool& exists) {
+// Queries a macOS process's start token without allocating on the Elm heap. Sets `state` to:
+//   - `Alive` when a live (non-zombie) process exists (empty token if start time is unreadable);
+//   - `Dead` when no process exists or the process is a zombie (`SZOMB`).
+std::string darwinProcessStart(pid_t pid, PidProbeState& state) {
     // Try sysctl KERN_PROC_PID first: reads BSD kinfo_proc without task-port restrictions
     // (works for own process, children, and root-owned processes like PID 1, matching /bin/ps).
     int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
     struct kinfo_proc kp {};
     size_t sz = sizeof(kp);
     if (::sysctl(mib, 4, &kp, &sz, nullptr, 0) == 0 && sz == sizeof(kp)) {
-        exists = true;
+        if (kp.kp_proc.p_stat == SZOMB) {
+            state = PidProbeState::Dead;
+            return {};
+        }
+        state = PidProbeState::Alive;
         return formatUtcLstart(kp.kp_proc.p_starttime.tv_sec);
     }
     // Fall back to proc_pidinfo if sysctl did not return an entry.
     struct proc_bsdinfo info {};
     if (::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == static_cast<int>(sizeof(info))) {
-        exists = true;
+        if (info.pbi_status == SZOMB) {
+            state = PidProbeState::Dead;
+            return {};
+        }
+        state = PidProbeState::Alive;
         return formatUtcLstart(static_cast<time_t>(info.pbi_start_tvsec));
     }
     // Confirm liveness with kill(pid, 0) so an EPERM-restricted live process is not misclassified as dead.
     if (::kill(pid, 0) == 0 || errno == EPERM) {
-        exists = true;
+        state = PidProbeState::Alive;
         return {};
     }
-    exists = false;
+    state = PidProbeState::Dead;
     return {};
 }
 #elif defined(__linux__)
-// Reads `"ticks:<field22>"` from a Linux `/proc/<pid>/stat` file, or `""` if unreadable or malformed.
-std::string parseLinuxProcStatStart(const std::string& path) {
+// Parses a Linux `/proc/<pid>/stat` file. Sets `state` to:
+//   - `Dead` when field 3 (process state) is `Z` (zombie) or `X`/`x` (dead);
+//   - `Alive` with `"ticks:<field22>"` when live and field 22 is present;
+//   - `Unknown` when unreadable or malformed (so callers can fall back to `kill(pid, 0)`).
+std::string parseLinuxProcStatStart(const std::string& path, PidProbeState& state) {
     std::ifstream in(path, std::ios::binary);
-    if (!in) return {};
+    if (!in) {
+        state = PidProbeState::Unknown;
+        return {};
+    }
     std::string line((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     size_t rparen = line.rfind(')');
-    if (rparen == std::string::npos) return {};
+    if (rparen == std::string::npos) {
+        state = PidProbeState::Unknown;
+        return {};
+    }
     size_t pos = rparen + 1;
-    // Field 3 (state) is the first token after ')'; field 22 (starttime) is the 20th token after ')'.
+    // Field 3 (state) is the 1st token after ')'; field 22 (starttime) is the 20th token after ')'.
     int token = 0;
     while (pos < line.size()) {
         while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t' || line[pos] == '\n' || line[pos] == '\r'))
@@ -240,11 +265,18 @@ std::string parseLinuxProcStatStart(const std::string& path) {
         while (end < line.size() && line[end] != ' ' && line[end] != '\t' && line[end] != '\n' && line[end] != '\r')
             ++end;
         ++token;
-        if (token == 20) {
+        if (token == 1) {
+            if (end == pos + 1 && (line[pos] == 'Z' || line[pos] == 'X' || line[pos] == 'x')) {
+                state = PidProbeState::Dead;
+                return {};
+            }
+        } else if (token == 20) {
+            state = PidProbeState::Alive;
             return "ticks:" + line.substr(pos, end - pos);
         }
         pos = end;
     }
+    state = PidProbeState::Unknown;
     return {};
 }
 #endif
@@ -255,12 +287,13 @@ std::string parseLinuxProcStatStart(const std::string& path) {
 std::pair<int64_t, std::string> currentProcessIdentity() {
 #if defined(__APPLE__)
     pid_t pid = ::getpid();
-    bool exists = true;
-    std::string start = darwinProcessStart(pid, exists);
+    PidProbeState state = PidProbeState::Alive;
+    std::string start = darwinProcessStart(pid, state);
     return {static_cast<int64_t>(pid), std::move(start)};
 #elif defined(__linux__)
     pid_t pid = ::getpid();
-    return {static_cast<int64_t>(pid), parseLinuxProcStatStart("/proc/self/stat")};
+    PidProbeState state = PidProbeState::Unknown;
+    return {static_cast<int64_t>(pid), parseLinuxProcStatStart("/proc/self/stat", state)};
 #elif defined(_WIN32)
     return {static_cast<int64_t>(::_getpid()), std::string()};
 #else
@@ -269,23 +302,27 @@ std::pair<int64_t, std::string> currentProcessIdentity() {
 }
 
 // Probes OS process `pid` without allocating on the Elm heap.
-// Returns `{ pid, startTime }` when a live process exists (with `startTime` empty if unavailable or
-// unreadable due to permissions), or `{ 0, "" }` when `pid <= 0`, out of range, or no such process exists.
+// Returns `{ pid, startTime }` when a live (non-zombie) process exists (with `startTime` empty if unavailable or
+// unreadable due to permissions), or `{ 0, "" }` when `pid <= 0`, out of range, zombie, or no such process exists.
 std::pair<int64_t, std::string> processIdentityForPid(int64_t pid) {
 #if defined(__APPLE__)
     if (pid <= 0 || pid > static_cast<int64_t>(std::numeric_limits<pid_t>::max())) {
         return {0, {}};
     }
-    bool exists = false;
-    std::string start = darwinProcessStart(static_cast<pid_t>(pid), exists);
-    if (!exists) return {0, {}};
+    PidProbeState state = PidProbeState::Dead;
+    std::string start = darwinProcessStart(static_cast<pid_t>(pid), state);
+    if (state != PidProbeState::Alive) return {0, {}};
     return {pid, std::move(start)};
 #elif defined(__linux__)
     if (pid <= 0 || pid > static_cast<int64_t>(std::numeric_limits<pid_t>::max())) {
         return {0, {}};
     }
-    std::string start = parseLinuxProcStatStart("/proc/" + std::to_string(pid) + "/stat");
-    if (!start.empty()) {
+    PidProbeState state = PidProbeState::Unknown;
+    std::string start = parseLinuxProcStatStart("/proc/" + std::to_string(pid) + "/stat", state);
+    if (state == PidProbeState::Dead) {
+        return {0, {}};
+    }
+    if (state == PidProbeState::Alive) {
         return {pid, std::move(start)};
     }
     // /proc/<pid>/stat may be unreadable under hidepid or unmounted /proc; check kill(pid, 0)
@@ -298,12 +335,11 @@ std::pair<int64_t, std::string> processIdentityForPid(int64_t pid) {
     if (pid <= 0 || pid > static_cast<int64_t>(std::numeric_limits<DWORD>::max())) {
         return {0, {}};
     }
-    HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    HANDLE h = ::OpenProcess(SYNCHRONIZE, FALSE, static_cast<DWORD>(pid));
     if (h != nullptr) {
-        DWORD exitCode = 0;
-        bool alive = ::GetExitCodeProcess(h, &exitCode) && exitCode == STILL_ACTIVE;
+        DWORD waitRes = ::WaitForSingleObject(h, 0);
         ::CloseHandle(h);
-        if (alive) return {pid, {}};
+        if (waitRes == WAIT_TIMEOUT) return {pid, {}};
         return {0, {}};
     }
     if (::GetLastError() == ERROR_ACCESS_DENIED) {

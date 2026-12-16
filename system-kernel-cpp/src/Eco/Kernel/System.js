@@ -90,7 +90,7 @@ var _System_getEnvironmentVariables = __Scheduler_binding(function(callback)
 
 var _System_selfStartToken = null;
 
-function _System_parseLinuxProcStatStart(pidStr)
+function _System_parseLinuxProcStat(pidStr)
 {
 	try
 	{
@@ -99,16 +99,20 @@ function _System_parseLinuxProcStatStart(pidStr)
 		if (rparen >= 0)
 		{
 			var fields = line.slice(rparen + 1).trim().split(/\s+/);
+			if (fields.length >= 1 && (fields[0] === 'Z' || fields[0] === 'X' || fields[0] === 'x'))
+			{
+				return { status: 'dead', token: '' };
+			}
 			if (fields.length >= 20 && fields[19])
 			{
-				return 'ticks:' + fields[19];
+				return { status: 'alive', token: 'ticks:' + fields[19] };
 			}
 		}
 	}
 	catch (e)
 	{
 	}
-	return '';
+	return { status: 'unknown', token: '' };
 }
 
 function _System_pidAlive(pid)
@@ -124,7 +128,7 @@ function _System_pidAlive(pid)
 	}
 }
 
-function _System_darwinStartTime(pid, done)
+function _System_darwinProbe(pid, done)
 {
 	var cancelled = false;
 	var child = null;
@@ -132,7 +136,7 @@ function _System_darwinStartTime(pid, done)
 	{
 		child = require('child_process').execFile(
 			'/bin/ps',
-			['-o', 'lstart=', '-p', String(pid)],
+			['-o', 'state=,lstart=', '-p', String(pid)],
 			{ env: { LC_ALL: 'C', TZ: 'UTC' }, encoding: 'utf8' },
 			function(err, stdout)
 			{
@@ -140,14 +144,77 @@ function _System_darwinStartTime(pid, done)
 				{
 					return;
 				}
-				var token = (!err && typeof stdout === 'string') ? stdout.trim() : '';
-				done(token);
+				if (err || typeof stdout !== 'string')
+				{
+					done({ status: 'unknown', token: '' });
+					return;
+				}
+				var line = stdout.trim();
+				if (!line)
+				{
+					done({ status: 'unknown', token: '' });
+					return;
+				}
+				var m = /^(\S+)\s+(.*)$/.exec(line);
+				if (!m)
+				{
+					done({ status: 'unknown', token: '' });
+					return;
+				}
+				if (m[1].charAt(0) === 'Z')
+				{
+					done({ status: 'dead', token: '' });
+					return;
+				}
+				done({ status: 'alive', token: m[2].trim() });
 			}
 		);
 	}
 	catch (e)
 	{
-		done('');
+		done({ status: 'unknown', token: '' });
+		return undefined;
+	}
+	return function()
+	{
+		cancelled = true;
+		try
+		{
+			if (child)
+			{
+				child.kill();
+			}
+		}
+		catch (e)
+		{
+		}
+	};
+}
+
+function _System_win32HighPidAlive(pid, done)
+{
+	var cancelled = false;
+	var child = null;
+	try
+	{
+		child = require('child_process').execFile(
+			'tasklist.exe',
+			['/FI', 'PID eq ' + String(pid), '/FO', 'CSV', '/NH'],
+			{ encoding: 'utf8', windowsHide: true },
+			function(err, stdout)
+			{
+				if (cancelled)
+				{
+					return;
+				}
+				var alive = !err && typeof stdout === 'string' && stdout.indexOf('"' + String(pid) + '"') >= 0;
+				done(alive);
+			}
+		);
+	}
+	catch (e)
+	{
+		done(false);
 		return undefined;
 	}
 	return function()
@@ -171,7 +238,8 @@ var _System_processIdentity = __Scheduler_binding(function(callback)
 {
 	if (process.platform === 'linux')
 	{
-		callback(__Scheduler_succeed(__Utils_Tuple2(process.pid, _System_parseLinuxProcStatStart('self'))));
+		var selfStat = _System_parseLinuxProcStat('self');
+		callback(__Scheduler_succeed(__Utils_Tuple2(process.pid, selfStat.status === 'alive' ? selfStat.token : '')));
 		return;
 	}
 	if (process.platform === 'darwin')
@@ -181,8 +249,9 @@ var _System_processIdentity = __Scheduler_binding(function(callback)
 			callback(__Scheduler_succeed(__Utils_Tuple2(process.pid, _System_selfStartToken)));
 			return;
 		}
-		return _System_darwinStartTime(process.pid, function(token)
+		return _System_darwinProbe(process.pid, function(res)
 		{
+			var token = res.status === 'alive' ? res.token : '';
 			if (token)
 			{
 				_System_selfStartToken = token;
@@ -206,10 +275,15 @@ var _System_processIdentityForPid = function(pid)
 		}
 		if (process.platform === 'linux')
 		{
-			var start = _System_parseLinuxProcStatStart(String(pid));
-			if (start)
+			var stat = _System_parseLinuxProcStat(String(pid));
+			if (stat.status === 'dead')
 			{
-				callback(__Scheduler_succeed(__Utils_Tuple2(pid, start)));
+				callback(__Scheduler_succeed(__Utils_Tuple2(0, '')));
+				return;
+			}
+			if (stat.status === 'alive')
+			{
+				callback(__Scheduler_succeed(__Utils_Tuple2(pid, stat.token)));
 				return;
 			}
 			callback(__Scheduler_succeed(__Utils_Tuple2(_System_pidAlive(pid) ? pid : 0, '')));
@@ -227,18 +301,30 @@ var _System_processIdentityForPid = function(pid)
 				callback(__Scheduler_succeed(__Utils_Tuple2(0, '')));
 				return;
 			}
-			return _System_darwinStartTime(pid, function(token)
+			return _System_darwinProbe(pid, function(res)
 			{
-				if (token)
+				if (res.status === 'dead')
 				{
-					if (pid === process.pid)
+					callback(__Scheduler_succeed(__Utils_Tuple2(0, '')));
+					return;
+				}
+				if (res.status === 'alive')
+				{
+					if (pid === process.pid && res.token)
 					{
-						_System_selfStartToken = token;
+						_System_selfStartToken = res.token;
 					}
-					callback(__Scheduler_succeed(__Utils_Tuple2(pid, token)));
+					callback(__Scheduler_succeed(__Utils_Tuple2(pid, res.token)));
 					return;
 				}
 				callback(__Scheduler_succeed(__Utils_Tuple2(_System_pidAlive(pid) ? pid : 0, '')));
+			});
+		}
+		if (process.platform === 'win32' && pid > 2147483647)
+		{
+			return _System_win32HighPidAlive(pid, function(alive)
+			{
+				callback(__Scheduler_succeed(__Utils_Tuple2(alive ? pid : 0, '')));
 			});
 		}
 		callback(__Scheduler_succeed(__Utils_Tuple2(_System_pidAlive(pid) ? pid : 0, '')));
