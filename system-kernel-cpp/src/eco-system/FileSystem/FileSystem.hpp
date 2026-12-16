@@ -57,6 +57,7 @@ namespace Eco::System::Fs {
 struct FsArgs {
     std::string s1;
     std::string s2;
+    std::vector<std::string> paths;
     int64_t i0 = 0;
     int64_t i1 = 0;
     int64_t i2 = 0;
@@ -121,11 +122,13 @@ FsRes opCopyFile(const FsArgs&);         // (src, dest)
 FsRes opAppendFile(const FsArgs&);       // (path, bytes)
 FsRes opReadFile(const FsArgs&);         // (path)
 FsRes opWriteFile(const FsArgs&);        // (path, bytes)
+FsRes opWriteFileWith(const FsArgs&);    // (path, bytes, flags: bit0=createNew, bit1=sync)
 FsRes opTruncate(const FsArgs&);         // (path, -, length)
 FsRes opRemove(const FsArgs&);           // (path, -, recursive)
 FsRes opListDirectory(const FsArgs&);    // (path)
 FsRes opMakeDirectory(const FsArgs&);    // (path, -, recursive)
 FsRes opMakeTempDirectory(const FsArgs&);// (tmpDir/prefix, without the XXXXXX)
+FsRes opSyncDirectories(const FsArgs&);  // (paths in a.paths)
 FsRes opLink(const FsArgs&);             // (src, dest)
 FsRes opSymlink(const FsArgs&);          // (src, dest)
 FsRes opReadLink(const FsArgs&);         // (path)
@@ -188,6 +191,7 @@ enum class FsKind : uint8_t {
     Open,       ///< On success, the fd in the result enters the table under a new id, which the Task
                 ///< succeeds with.
     TempDir,    ///< `s1` is a name prefix, to which the temporary directory is prepended.
+    PathList,   ///< `s1` is an Elm `List String` unpacked into `a.paths`.
 };
 
 /// Starts worker operation `op` on the payload `captured`, and arranges for `resume` to be called with its

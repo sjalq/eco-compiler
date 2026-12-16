@@ -2,7 +2,7 @@ effect module FileSystem where { subscription = MySub } exposing
     ( Metadata, EntityType(..), metadata, AccessPermission(..), checkAccess, changeAccess, accessPermissionsToInt, changeOwner, changeTimes, move, realPath
     , copyFile, appendToFile, readFile, ReadFileStreamMode(..), readFileStream, writeFile, WriteFileStreamMode(..), writeFileStream, truncateFile, remove
     , WriteOptions, defaultWriteOptions, writeFileWith, writeFileStreamWith
-    , listDirectory, makeDirectory, makeTempDirectory
+    , listDirectory, makeDirectory, makeTempDirectory, syncDirectory, syncDirectories
     , hardLink, softLink, readLink, unlink
     , WatchEvent(..), watch, watchRecursive
     , homeDirectory, currentWorkingDirectory, tempDirectory, devNull
@@ -72,7 +72,7 @@ fatal error.
 
 ## Directories
 
-@docs listDirectory, makeDirectory, makeTempDirectory
+@docs listDirectory, makeDirectory, makeTempDirectory, syncDirectory, syncDirectories
 
 
 ## Links
@@ -726,28 +726,22 @@ writeFileWith options bytes path =
         writeFile bytes path
 
     else
-        kOpen
-            (if options.createNew then
-                "wx"
+        let
+            flags =
+                (if options.createNew then
+                    1
 
-             else
-                "w"
-            )
-            (Path.toPosixString path)
-            |> Task.andThen
-                (\fd ->
-                    kWriteFromOffset fd 0 bytes
-                        |> Task.andThen
-                            (\_ ->
-                                if options.sync then
-                                    kFsync fd
-
-                                else
-                                    Task.succeed ()
-                            )
-                        |> Task.andThen (\_ -> kClose fd)
-                        |> Task.onError (\err -> kClose fd |> Task.onError (\_ -> Task.succeed ()) |> Task.andThen (\_ -> Task.fail err))
+                 else
+                    0
                 )
+                    + (if options.sync then
+                        2
+
+                       else
+                        0
+                      )
+        in
+        kWriteFileWith flags bytes (Path.toPosixString path)
             |> withPath path
             |> Task.map (\_ -> path)
 
@@ -879,6 +873,67 @@ makeTempDirectory prefix =
                     |> withPath (Path.appendPosixString prefix tmp)
                     |> Task.map Path.fromPosixString
             )
+
+
+{-| Flushes the directory entry metadata of `path` to permanent storage.
+
+Fails with [NotADirectory](#ErrorKind) when `path` is not a directory. On macOS this issues
+`F_FULLFSYNC` on the directory descriptor; on other POSIX systems it issues `fsync`.
+
+-}
+syncDirectory : Path -> Task Error Path
+syncDirectory path =
+    kSyncDirectories [ Path.toPosixString path ]
+        |> withPath path
+        |> Task.map (\_ -> path)
+
+
+{-| Flushes the directory entry metadata of each directory in `paths` to permanent storage in one
+operation. An empty list succeeds immediately.
+
+Fails with [NotADirectory](#ErrorKind) if any path is not a directory, reporting the failing path
+in [errorPath](#errorPath). On macOS, intermediate directories use `F_BARRIERFSYNC` and the final
+directory of each filesystem uses `F_FULLFSYNC` so all preceding flushed writes and directory
+updates reach permanent storage in one barrier; on other POSIX systems every directory is flushed
+with `fsync`.
+
+-}
+syncDirectories : List Path -> Task Error ()
+syncDirectories paths =
+    case paths of
+        [] ->
+            Task.succeed ()
+
+        firstPath :: _ ->
+            let
+                pairs =
+                    List.map (\p -> ( p, Path.toPosixString p )) paths
+
+                findErrorPath message =
+                    let
+                        go remaining =
+                            case remaining of
+                                [] ->
+                                    firstPath
+
+                                ( p, raw ) :: rest ->
+                                    if String.endsWith (" '" ++ raw ++ "'") message then
+                                        p
+
+                                    else
+                                        go rest
+                    in
+                    go pairs
+            in
+            kSyncDirectories (List.map Tuple.second pairs)
+                |> Task.mapError
+                    (\( code, message ) ->
+                        FileSystem.Internal.Error
+                            { path = findErrorPath message
+                            , code = code
+                            , message = message
+                            }
+                    )
 
 
 
@@ -1424,33 +1479,19 @@ kReadFileStream =
     Eco.Kernel.FileSystem.readFileStream
 
 
-{-| Opens the file at the path with the open mode given first (`"w"` or `"wx"` here) and returns
-the id of a new open handle on it (not its file descriptor).
+{-| Writes the bytes to the file at the path with options packed in the first `Int` (bit 0
+`createNew`, bit 1 `sync`).
 -}
-kOpen : String -> String -> Task ( String, String ) Int
-kOpen =
-    Eco.Kernel.FileSystem.open
+kWriteFileWith : Int -> Bytes -> String -> Task ( String, String ) ()
+kWriteFileWith =
+    Eco.Kernel.FileSystem.writeFileWith
 
 
-{-| Closes an open handle's file, once the operations started on it have finished.
+{-| Flushes each directory path in the list to permanent storage.
 -}
-kClose : Int -> Task ( String, String ) ()
-kClose =
-    Eco.Kernel.FileSystem.close
-
-
-{-| Writes the bytes to an open handle's file at the byte offset.
--}
-kWriteFromOffset : Int -> Int -> Bytes -> Task ( String, String ) ()
-kWriteFromOffset =
-    Eco.Kernel.FileSystem.writeFromOffset
-
-
-{-| Flushes an open handle's data to the storage device.
--}
-kFsync : Int -> Task ( String, String ) ()
-kFsync =
-    Eco.Kernel.FileSystem.fsync
+kSyncDirectories : List String -> Task ( String, String ) ()
+kSyncDirectories =
+    Eco.Kernel.FileSystem.syncDirectories
 
 
 {-| Opens the file at the path and returns the id of a writable stream into it. The first `Int`

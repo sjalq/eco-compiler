@@ -103,15 +103,24 @@ void handleOpDone(int64_t id) {
     t.idle.notify_all();
 }
 
-/// Returns a copy of the payload `captured`, built by `packFsArgs`, with `s2` copied as Bytes when `s2Bytes`
-/// and as a String otherwise. Does not allocate on the Elm heap, so the raw tuple pointers it reads stay valid.
-FsArgs unpack(HPointer captured, bool s2Bytes) {
+/// Returns a copy of the payload `captured`, built by `packFsArgs`. `s1` is unpacked as an Elm `List String`
+/// into `a.paths` when `kind` is `PathList` and as a String otherwise; `s2` is copied as Bytes when `kind` is
+/// `PathBytes` or `HandleBytes` and as a String otherwise. Does not allocate on the Elm heap, so the raw tuple
+/// pointers it reads stay valid.
+FsArgs unpack(HPointer captured, FsKind kind) {
     FsArgs a;
     Tuple2* outer = asTuple2(captured);
     HPointer strs = outer->a.p;
     HPointer ints = outer->b.p;
     Tuple2* st = asTuple2(strs);
-    a.s1 = toStdString(st->a.p);
+    if (kind == FsKind::PathList) {
+        for (alloc::ListCursor c(st->a.p); !c.done(); c.next()) {
+            a.paths.push_back(toStdString(c.current().p));
+        }
+    } else {
+        a.s1 = toStdString(st->a.p);
+    }
+    const bool s2Bytes = kind == FsKind::PathBytes || kind == FsKind::HandleBytes;
     a.s2 = s2Bytes ? toStdBytes(st->b.p) : toStdString(st->b.p);
     Tuple3* it = asTuple3(ints);
     a.i0 = it->a.i;
@@ -253,8 +262,7 @@ HPointer fsPoolSubmit(FsOp op, FsKind kind, HPointer captured, HPointer resume) 
     uint64_t token = 0;
     bool counted = false;
     ECO_SYSTEM_ASYNC_GUARD(FErr, resume, token, counted,
-        bool bytes = kind == FsKind::PathBytes || kind == FsKind::HandleBytes;
-        FsArgs args = unpack(captured, bytes);   // before anything that allocates
+        FsArgs args = unpack(captured, kind);   // before anything that allocates
         const bool handle = kind == FsKind::Handle || kind == FsKind::HandleBytes || kind == FsKind::Close;
         const bool isClose = kind == FsKind::Close;
         const int64_t id = handle ? args.i0 : 0;

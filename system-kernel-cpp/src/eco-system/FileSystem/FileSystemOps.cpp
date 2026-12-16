@@ -386,6 +386,31 @@ FsRes opWriteFile(const FsArgs& a) {
     return writeWhole(a, O_WRONLY | O_CREAT | O_TRUNC, "write");
 }
 
+// Writes `s2` to `s1` in one worker step with options packed in `i0`: bit 0 createNew (O_EXCL), bit 1 sync
+// (fsync before closing). Always attempts close; the first failure wins.
+FsRes opWriteFileWith(const FsArgs& a) {
+    const bool createNew = (a.i0 & 1) != 0;
+    const bool sync = (a.i0 & 2) != 0;
+    int flags = O_WRONLY | O_CREAT | (createNew ? O_EXCL : O_TRUNC);
+    int fd;
+    do { fd = ::open(a.s1.c_str(), flags | O_CLOEXEC, 0666); } while (fd < 0 && errno == EINTR);
+    if (fd < 0) return FsRes::fail(errno, "open", a.s1);
+    int e = writeAll(fd, a.s2.data(), a.s2.size(), -1);
+    const char* sc = "write";
+    if (e == 0 && sync) {
+        int rc;
+        do { rc = ::fsync(fd); } while (rc != 0 && errno == EINTR);
+        if (rc != 0) {
+            e = errno;
+            sc = "fsync";
+        }
+    }
+    int closeErr = closeKeep(fd, 0);
+    if (e != 0) return FsRes::fail(e, sc, a.s1);
+    if (closeErr != 0) return FsRes::fail(closeErr, "close", a.s1);
+    return FsRes{};
+}
+
 // Sets the length of file `s1` to `i0` bytes.
 FsRes opTruncate(const FsArgs& a) {
     int rc;
@@ -477,6 +502,101 @@ FsRes opMakeTempDirectory(const FsArgs& a) {
     buf.push_back('\0');
     if (!::mkdtemp(buf.data())) return FsRes::fail(errno, "mkdtemp", a.s1);
     return stringRes(std::string(buf.data()));
+}
+
+// Flushes each directory in `a.paths` to permanent storage. Fails with ENOTDIR when a path is not a
+// directory. On macOS, applies F_BARRIERFSYNC (falling back to fsync only on ENOTSUP/EINVAL) to intermediate
+// directories and strict F_FULLFSYNC to the final directory of every distinct device represented in `a.paths`,
+// with no silent fallback to fsync when F_FULLFSYNC fails. On other POSIX platforms, fsyncs each directory.
+FsRes opSyncDirectories(const FsArgs& a) {
+    const size_t n = a.paths.size();
+    if (n == 0) return FsRes{};
+#if defined(__APPLE__)
+    std::vector<std::pair<dev_t, std::string>> lastByDev;
+    dev_t finalDev = 0;
+#endif
+    for (size_t i = 0; i < n; ++i) {
+        const std::string& p = a.paths[i];
+        int fd;
+        do { fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC); } while (fd < 0 && errno == EINTR);
+        if (fd < 0) return FsRes::fail(errno, "open", p);
+        struct stat sb;
+        if (::fstat(fd, &sb) != 0) {
+            int e = errno;
+            ::close(fd);
+            return FsRes::fail(e, "fstat", p);
+        }
+        if (!S_ISDIR(sb.st_mode)) {
+            ::close(fd);
+            return FsRes::fail(ENOTDIR, "fsync", p);
+        }
+        int e = 0;
+#if defined(__APPLE__)
+        const bool isLast = (i + 1 == n);
+        if (isLast) {
+            finalDev = sb.st_dev;
+            int rc;
+            do { rc = ::fcntl(fd, F_FULLFSYNC); } while (rc != 0 && errno == EINTR);
+            if (rc != 0) e = errno;
+        } else {
+            bool found = false;
+            for (auto& entry : lastByDev) {
+                if (entry.first == sb.st_dev) {
+                    entry.second = p;
+                    found = true;
+                    break;
+                }
+            }
+            if (!found) lastByDev.emplace_back(sb.st_dev, p);
+            int rc = -1;
+#if defined(F_BARRIERFSYNC)
+            do { rc = ::fcntl(fd, F_BARRIERFSYNC); } while (rc != 0 && errno == EINTR);
+            if (rc != 0 && (errno == ENOTSUP || errno == EINVAL)) {
+                do { rc = ::fsync(fd); } while (rc != 0 && errno == EINTR);
+            }
+#else
+            do { rc = ::fsync(fd); } while (rc != 0 && errno == EINTR);
+#endif
+            if (rc != 0) e = errno;
+        }
+#else
+        int rc;
+        do { rc = ::fsync(fd); } while (rc != 0 && errno == EINTR);
+        if (rc != 0) e = errno;
+#endif
+        int closeErr = closeKeep(fd, 0);
+        if (e != 0) return FsRes::fail(e, "fsync", p);
+        if (closeErr != 0) return FsRes::fail(closeErr, "close", p);
+    }
+#if defined(__APPLE__)
+    // If directories spanned multiple devices, ensure every device other than finalDev also gets a full
+    // drive-cache barrier via F_FULLFSYNC.
+    for (const auto& entry : lastByDev) {
+        if (entry.first == finalDev) continue;
+        const std::string& p = entry.second;
+        int fd;
+        do { fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC); } while (fd < 0 && errno == EINTR);
+        if (fd < 0) return FsRes::fail(errno, "open", p);
+        struct stat sb;
+        if (::fstat(fd, &sb) != 0) {
+            int e = errno;
+            ::close(fd);
+            return FsRes::fail(e, "fstat", p);
+        }
+        if (!S_ISDIR(sb.st_mode)) {
+            ::close(fd);
+            return FsRes::fail(ENOTDIR, "fsync", p);
+        }
+        int e = 0;
+        int rc;
+        do { rc = ::fcntl(fd, F_FULLFSYNC); } while (rc != 0 && errno == EINTR);
+        if (rc != 0) e = errno;
+        int closeErr = closeKeep(fd, 0);
+        if (e != 0) return FsRes::fail(e, "fsync", p);
+        if (closeErr != 0) return FsRes::fail(closeErr, "close", p);
+    }
+#endif
+    return FsRes{};
 }
 
 // Creates hard link `s2` to `s1`. A failure quotes `s2`.

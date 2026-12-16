@@ -106,6 +106,14 @@ uint64_t Eco_Kernel_FileSystem_writeFile(uint64_t bytes, uint64_t path) {
     )
 }
 
+/// Returns the Task binding for the kernel `writeFileWith`, of Elm type `Int -> Bytes -> String -> Task FErr ()`.
+uint64_t Eco_Kernel_FileSystem_writeFileWith(int64_t flags, uint64_t bytes, uint64_t path) {
+    ECO_KERNEL_GUARD(
+        HPointer payload = packFsArgs(path, bytes, flags);
+        return enc(makeAsyncBinding<fsPoolBody<opWriteFileWith, FsKind::PathBytes>>(payload));
+    )
+}
+
 /// Returns the Task binding for the kernel `truncate`, of Elm type `Int -> String -> Task FErr ()`.
 uint64_t Eco_Kernel_FileSystem_truncate(int64_t length, uint64_t path) {
     ECO_KERNEL_GUARD(
@@ -143,6 +151,14 @@ uint64_t Eco_Kernel_FileSystem_makeTempDirectory(uint64_t prefix) {
     ECO_KERNEL_GUARD(
         HPointer payload = packFsArgs(prefix, 0);
         return enc(makeAsyncBinding<fsPoolBody<opMakeTempDirectory, FsKind::TempDir>>(payload));
+    )
+}
+
+/// Returns the Task binding for the kernel `syncDirectories`, of Elm type `List String -> Task FErr ()`.
+uint64_t Eco_Kernel_FileSystem_syncDirectories(uint64_t paths) {
+    ECO_KERNEL_GUARD(
+        HPointer payload = packFsArgs(paths, 0);
+        return enc(makeAsyncBinding<fsPoolBody<opSyncDirectories, FsKind::PathList>>(payload));
     )
 }
 

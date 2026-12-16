@@ -527,6 +527,34 @@ FsRes opWriteFile(const FsArgs& a) {
     return writeWhole(a, GENERIC_WRITE, OPEN_ALWAYS, true, "write");
 }
 
+// Writes `s2` to `s1` in one worker step with options packed in `i0`: bit 0 createNew (CREATE_NEW), bit 1 sync
+// (FlushFileBuffers before closing).
+FsRes opWriteFileWith(const FsArgs& a) {
+    const bool createNew = (a.i0 & 1) != 0;
+    const bool sync = (a.i0 & 2) != 0;
+    std::wstring p = widePath(a.s1);
+    HANDLE h = ::CreateFileW(p.c_str(), GENERIC_WRITE, kShareAll, nullptr,
+                             createNew ? CREATE_NEW : OPEN_ALWAYS, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (h == INVALID_HANDLE_VALUE) return openFail(::GetLastError(), p, "open", "open", a.s1);
+    DWORD code = 0;
+    const char* sc = "write";
+    if (!createNew && !::SetEndOfFile(h)) {
+        code = ::GetLastError();
+        sc = "open";
+    }
+    if (code == 0) {
+        code = writeAllHandle(h, a.s2.data(), a.s2.size(), -1);
+    }
+    if (code == 0 && sync && !::FlushFileBuffers(h)) {
+        code = ::GetLastError();
+        sc = "fsync";
+    }
+    DWORD closeCode = ::CloseHandle(h) ? 0 : ::GetLastError();
+    if (code) return winFail(code, sc, a.s1);
+    if (closeCode) return winFail(closeCode, "close", a.s1);
+    return FsRes{};
+}
+
 FsRes opTruncate(const FsArgs& a) { return unsupported(a); }
 
 // Removes `s1` without following a final link. A directory is removed with its contents when `i0` is not 0,
@@ -604,6 +632,9 @@ FsRes opMakeDirectory(const FsArgs& a) {
 }
 
 FsRes opMakeTempDirectory(const FsArgs& a) { return unsupported(a); }
+FsRes opSyncDirectories(const FsArgs& a) {
+    return FsRes::fail(ENOTSUP, "eco/system", a.paths.empty() ? std::string() : a.paths.front());
+}
 FsRes opLink(const FsArgs& a) { return unsupported(a); }
 FsRes opSymlink(const FsArgs& a) { return unsupported(a); }
 FsRes opReadLink(const FsArgs& a) { return unsupported(a); }

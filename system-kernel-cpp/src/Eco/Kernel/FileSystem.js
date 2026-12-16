@@ -1,7 +1,7 @@
 /*
 import Elm.Kernel.Scheduler exposing (binding, succeed, fail, rawSpawn)
 import Elm.Kernel.Utils exposing (Tuple0, Tuple2)
-import Elm.Kernel.List exposing (fromArray)
+import Elm.Kernel.List exposing (fromArray, toArray)
 import Maybe exposing (Just, Nothing)
 import Eco.Kernel.Stream exposing (createChannelSource, createChannelSink, toBytes, withOrigin)
 */
@@ -270,6 +270,115 @@ var _FileSystem_writeFile = F2(function(bytes, path)
 {
 	return _FileSystem_writeWhole('w', bytes, path);
 });
+
+// writeFileWith : Int -> Bytes -> String -> Task FErr ()   (flags: bit 0 createNew, bit 1 sync)
+var _FileSystem_writeFileWith = F3(function(flags, bytes, path)
+{
+	return _FileSystem_task(function(ok, fail)
+	{
+		var createNew = (flags & 1) !== 0;
+		var sync = (flags & 2) !== 0;
+		var buf = _FileSystem_bytesToBuffer(bytes);
+		_FileSystem_fs.open(path, createNew ? 'wx' : 'w', 438, function(openErr, fd)
+		{
+			if (openErr)
+			{
+				fail(openErr, 'open', path);
+				return;
+			}
+			function finish(err, sc)
+			{
+				_FileSystem_fs.close(fd, function(closeErr)
+				{
+					if (err) fail(err, sc, path);
+					else if (closeErr) fail(closeErr, 'close', path);
+					else ok(__Utils_Tuple0);
+				});
+			}
+			function afterWrite()
+			{
+				if (!sync)
+				{
+					finish(null, null);
+					return;
+				}
+				_FileSystem_fs.fsync(fd, function(syncErr)
+				{
+					finish(syncErr, 'fsync');
+				});
+			}
+			function writeAt(off)
+			{
+				if (off >= buf.length)
+				{
+					afterWrite();
+					return;
+				}
+				_FileSystem_fs.write(fd, buf, off, buf.length - off, null, function(wErr, written)
+				{
+					if (wErr) finish(wErr, 'write');
+					else writeAt(off + written);
+				});
+			}
+			writeAt(0);
+		});
+	});
+});
+
+// syncDirectories : List String -> Task FErr ()
+var _FileSystem_syncDirectories = function(paths)
+{
+	return _FileSystem_task(function(ok, fail)
+	{
+		var arr = __List_toArray(paths);
+		function step(idx)
+		{
+			if (idx >= arr.length)
+			{
+				ok(__Utils_Tuple0);
+				return;
+			}
+			var p = arr[idx];
+			_FileSystem_fs.open(p, _FileSystem_fs.constants.O_RDONLY, function(openErr, fd)
+			{
+				if (openErr)
+				{
+					fail(openErr, 'open', p);
+					return;
+				}
+				_FileSystem_fs.fstat(fd, function(statErr, s)
+				{
+					if (statErr)
+					{
+						_FileSystem_fs.close(fd, function() { fail(statErr, 'fstat', p); });
+						return;
+					}
+					if (!s.isDirectory())
+					{
+						_FileSystem_fs.close(fd, function()
+						{
+							var e = new Error('ENOTDIR');
+							e.code = 'ENOTDIR';
+							e.errno = -require('os').constants.errno.ENOTDIR;
+							fail(e, 'fsync', p);
+						});
+						return;
+					}
+					_FileSystem_fs.fsync(fd, function(syncErr)
+					{
+						_FileSystem_fs.close(fd, function(closeErr)
+						{
+							if (syncErr) fail(syncErr, 'fsync', p);
+							else if (closeErr) fail(closeErr, 'close', p);
+							else step(idx + 1);
+						});
+					});
+				});
+			});
+		}
+		step(0);
+	});
+};
 
 var _FileSystem_readFile = function(path)
 {
