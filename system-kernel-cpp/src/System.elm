@@ -1,6 +1,6 @@
 effect module System where { command = MyCmd, subscription = MySub } exposing
     ( program, simpleProgram
-    , Environment, environment, environmentVariables, Platform(..), CpuArchitecture(..)
+    , Environment, environment, environmentVariables, ProcessIdentity, processIdentity, Platform(..), CpuArchitecture(..)
     , exit, exitWithCode, exitWithCodeTask, setExitCode
     , onEmptyEventLoop, rearmEmptyEventLoop, onSignalInterrupt, onSignalTerminate
     )
@@ -74,7 +74,7 @@ as a `Platform.worker` with other flags, gets the same environment from the task
 
 # Environment information
 
-@docs Environment, environment, environmentVariables, Platform, CpuArchitecture
+@docs Environment, environment, environmentVariables, ProcessIdentity, processIdentity, Platform, CpuArchitecture
 
 
 # Exit
@@ -283,6 +283,35 @@ environmentVariables : Task x (Dict String String)
 environmentVariables =
     kGetEnvironmentVariables
         |> Task.map Dict.fromList
+        |> Task.mapError never
+
+
+{-| Identity of the running OS process: its numeric process ID and, where the operating system
+provides one, a stable start-time token (`startTime`) that distinguishes a live process from a
+later process reusing the same PID.
+-}
+type alias ProcessIdentity =
+    { pid : Int
+    , startTime : Maybe String
+    }
+
+
+{-| Reads the current OS process ID and start-time token without spawning a child process.
+-}
+processIdentity : Task x ProcessIdentity
+processIdentity =
+    kProcessIdentity
+        |> Task.map
+            (\( pid, rawStart ) ->
+                { pid = pid
+                , startTime =
+                    if String.isEmpty rawStart then
+                        Nothing
+
+                    else
+                        Just rawStart
+                }
+            )
         |> Task.mapError never
 
 
@@ -774,6 +803,13 @@ kEnvironment =
 kGetEnvironmentVariables : Task Never (List ( String, String ))
 kGetEnvironmentVariables =
     Eco.Kernel.System.getEnvironmentVariables
+
+
+{-| A task that reads the current OS process ID and start-time token.
+-}
+kProcessIdentity : Task Never ( Int, String )
+kProcessIdentity =
+    Eco.Kernel.System.processIdentity
 
 
 {-| Makes a task that ends the process at once with the given code. Natively, when the program

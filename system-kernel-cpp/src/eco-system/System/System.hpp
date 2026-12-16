@@ -45,6 +45,10 @@ HPointer systemEnvironmentBody(HPointer captured);
 /// pairs, in the order the environment holds them. Each entry is split at its first '='; an entry with no
 /// '=' gives an empty value. `captured` is unused.
 HPointer systemGetEnvironmentVariablesBody(HPointer captured);
+/// Returns a Task that succeeds with `( pid, startTime )` for the current OS process, where `pid` is the
+/// unboxed OS process ID and `startTime` is an OS-specific process start token (UTC `lstart` string on macOS,
+/// `"ticks:<starttime>"` from `/proc/self/stat` on Linux, or `""` where unavailable). `captured` is unused.
+HPointer systemProcessIdentityBody(HPointer captured);
 /// Records the boxed Int `captured`, truncated to `int`, as the exit code, and stops the program.
 ///
 /// In embed mode it asks the scheduler to stop (`Scheduler::requestStop`) and returns a Task that succeeds

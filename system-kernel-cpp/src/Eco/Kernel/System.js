@@ -88,6 +88,33 @@ var _System_getEnvironmentVariables = __Scheduler_binding(function(callback)
 	callback(__Scheduler_succeed(__List_fromArray(pairs)));
 });
 
+// processIdentity : Task Never ( Int, String )
+var _System_processIdentity = __Scheduler_binding(function(callback)
+{
+	var start = '';
+	if (process.platform === 'linux')
+	{
+		try
+		{
+			var line = require('fs').readFileSync('/proc/self/stat', 'utf8');
+			var rparen = line.lastIndexOf(')');
+			if (rparen >= 0)
+			{
+				var fields = line.slice(rparen + 1).trim().split(/\s+/);
+				if (fields.length >= 20 && fields[19])
+				{
+					start = 'ticks:' + fields[19];
+				}
+			}
+		}
+		catch (e)
+		{
+			start = '';
+		}
+	}
+	callback(__Scheduler_succeed(__Utils_Tuple2(process.pid, start)));
+});
+
 // exitWithCode : Int -> Task Never () — ends the process at once (§3.7); pending IO is not
 // waited for.
 var _System_exitWithCode = function(code)

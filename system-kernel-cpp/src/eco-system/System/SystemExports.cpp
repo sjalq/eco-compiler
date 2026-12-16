@@ -37,6 +37,14 @@ uint64_t Eco_Kernel_System_getEnvironmentVariables() {
     )
 }
 
+// processIdentity : Task Never ( Int, String )
+// Returns a Task that reads the current OS process ID and start token each time it runs.
+uint64_t Eco_Kernel_System_processIdentity() {
+    ECO_KERNEL_GUARD(
+        return enc(makeBinding<systemProcessIdentityBody>(alloc::unit()));
+    )
+}
+
 // exitWithCode : Int -> Task Never ()
 // Returns a Task that sets the exit code to `code` and ends the program when it runs.
 uint64_t Eco_Kernel_System_exitWithCode(int64_t code) {

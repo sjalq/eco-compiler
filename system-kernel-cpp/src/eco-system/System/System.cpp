@@ -25,9 +25,12 @@
 
 #if defined(_WIN32)
 #include "platform/PlatformPaths.hpp"
+#include <process.h>
 #endif
 #if defined(__APPLE__)
 #include <crt_externs.h>
+#include <ctime>
+#include <libproc.h>
 #include <mach-o/dyld.h>
 #include <sys/param.h>
 #endif
@@ -160,6 +163,65 @@ char** environment() {
 #endif
 }
 
+// Returns `( pid, startTime )` for the current OS process without allocating on the Elm heap.
+// On macOS, `startTime` is formatted in C/UTC locale matching `LC_ALL=C TZ=UTC ps -o lstart=`.
+// On Linux, `startTime` is `"ticks:<field22>"` from `/proc/self/stat`. Elsewhere `startTime` is `""`.
+std::pair<int64_t, std::string> currentProcessIdentity() {
+#if defined(__APPLE__)
+    pid_t pid = ::getpid();
+    std::string start;
+    struct proc_bsdinfo info;
+    if (::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == static_cast<int>(sizeof(info))) {
+        time_t sec = static_cast<time_t>(info.pbi_start_tvsec);
+        struct tm tm;
+        if (::gmtime_r(&sec, &tm) && tm.tm_wday >= 0 && tm.tm_wday < 7 && tm.tm_mon >= 0 && tm.tm_mon < 12) {
+            static constexpr const char* kWeekdays[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+            static constexpr const char* kMonths[12] = {
+                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+            };
+            char buf[64];
+            int n = std::snprintf(buf, sizeof(buf), "%s %s %2d %02d:%02d:%02d %04d",
+                                  kWeekdays[tm.tm_wday], kMonths[tm.tm_mon], tm.tm_mday,
+                                  tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_year + 1900);
+            if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) {
+                start.assign(buf, static_cast<size_t>(n));
+            }
+        }
+    }
+    return {static_cast<int64_t>(pid), std::move(start)};
+#elif defined(__linux__)
+    pid_t pid = ::getpid();
+    std::string start;
+    std::ifstream in("/proc/self/stat", std::ios::binary);
+    std::string line((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    size_t rparen = line.rfind(')');
+    if (rparen != std::string::npos) {
+        size_t pos = rparen + 1;
+        // Field 3 (state) is the first token after ')'; field 22 (starttime) is the 20th token after ')'.
+        int token = 0;
+        while (pos < line.size()) {
+            while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t' || line[pos] == '\n' || line[pos] == '\r'))
+                ++pos;
+            if (pos >= line.size()) break;
+            size_t end = pos;
+            while (end < line.size() && line[end] != ' ' && line[end] != '\t' && line[end] != '\n' && line[end] != '\r')
+                ++end;
+            ++token;
+            if (token == 20) {
+                start = "ticks:" + line.substr(pos, end - pos);
+                break;
+            }
+            pos = end;
+        }
+    }
+    return {static_cast<int64_t>(pid), std::move(start)};
+#elif defined(_WIN32)
+    return {static_cast<int64_t>(::_getpid()), std::string()};
+#else
+    return {static_cast<int64_t>(::getpid()), std::string()};
+#endif
+}
+
 // --- Stdio pairs --------------------------------------------------------------
 
 // Writes the ids of the stdin, stdout and stderr stream pairs to `ids`. The pairs are made, without taking
@@ -278,6 +340,16 @@ HPointer systemGetEnvironmentVariablesBody(HPointer /*captured*/) {
             }
         }
         return succeed(stringPairList(vars));
+    )
+}
+
+HPointer systemProcessIdentityBody(HPointer /*captured*/) {
+    ECO_SYSTEM_BODY_GUARD(Never,
+        auto [pid, start] = currentProcessIdentity();
+        HPointer startHP = alloc::allocStringFromUTF8(start);
+        // ( Int, String ): slot 0 unboxed Int (0x1), slot 1 boxed String (0x0).
+        // `tuple2` roots its boxed slot across allocation.
+        return succeed(alloc::tuple2(alloc::unboxedInt(pid), alloc::boxed(startHP), 0x1));
     )
 }
 
