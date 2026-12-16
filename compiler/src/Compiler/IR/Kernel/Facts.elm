@@ -585,6 +585,24 @@ rows =
             , evidence = "system-kernel-cpp/src/eco-system/FNV/Sha256Exports.cpp:Eco_Kernel_FNV_sha256Hex"
         }
       )
+    , ( ( "Eco", "FNV", "decodeFloat64Array" )
+        -- FlatArray.fromBytesFloat64: reads raw Float64 bytes into a freshly
+        -- allocated unboxed JsArray Float without retaining the Bytes input.
+      , { auditedPure
+            | params = [ PBorrowed, PBorrowed, PBorrowed, PBorrowed ]
+            , gcAlloc = GcFixed 1
+            , evidence = "system-kernel-cpp/src/eco-system/FNV/FlatArrayBytesExports.cpp:Eco_Kernel_FNV_decodeFloat64Array"
+        }
+      )
+    , ( ( "Eco", "FNV", "encodeFloat64Array" )
+        -- FlatArray.toBytesFloat64: copies raw Float64 elements into a freshly
+        -- allocated ByteBuffer without retaining the JsArray input.
+      , { auditedPure
+            | params = [ PBorrowed, PBorrowed ]
+            , gcAlloc = GcFixed 1
+            , evidence = "system-kernel-cpp/src/eco-system/FNV/FlatArrayBytesExports.cpp:Eco_Kernel_FNV_encodeFloat64Array"
+        }
+      )
     , ( ( "Eco", "Dynamic", "isSupported" )
         -- Dynamic.isSupported: the True constant (plans/dynamic.md).
       , { auditedPure

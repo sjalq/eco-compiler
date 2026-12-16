@@ -325,7 +325,8 @@ target_link_libraries(EcoSystem_Dom PRIVATE ElmKernel_VirtualDom)
 # kernel (plans/retire-jsarray2.md).
 eco_system_module(FNV          POSIX
     src/eco-system/FNV/FNVExports.cpp
-    src/eco-system/FNV/Sha256Exports.cpp)
+    src/eco-system/FNV/Sha256Exports.cpp
+    src/eco-system/FNV/FlatArrayBytesExports.cpp)
 if(NOT WIN32)
     find_package(OpenSSL REQUIRED)
     target_link_libraries(EcoSystem_FNV PRIVATE OpenSSL::Crypto)

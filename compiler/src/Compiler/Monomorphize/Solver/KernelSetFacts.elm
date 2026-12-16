@@ -857,6 +857,16 @@ facts =
                 { scope = Inert
                 }
           )
+        , ( ( "Eco", "FNV", "decodeFloat64Array" )
+          , TypeFaithful
+                { scope = Inert
+                }
+          )
+        , ( ( "Eco", "FNV", "encodeFloat64Array" )
+          , TypeFaithful
+                { scope = Inert
+                }
+          )
         , ( ( "Elm", "File", "mime" )
           , TypeFaithful
                 { scope = Inert

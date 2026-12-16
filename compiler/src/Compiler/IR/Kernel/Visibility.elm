@@ -431,6 +431,8 @@ inspectingKernels =
       List.map (\n -> ( ( "FNV", n ), Inspects [ ( "eco/system:Hash", "Hashed" ) ] )) [ "hashed", "value" ]
     , -- FNV: system-kernel-cpp/src/eco-system/FNV/Sha256Exports.cpp hashes Bytes into 32-byte Bytes or hex String.
       List.map (\n -> ( ( "FNV", n ), Inspects [ ( "elm/bytes:Bytes", "Bytes" ) ] )) [ "sha256", "sha256Hex" ]
+    , -- FNV: system-kernel-cpp/src/eco-system/FNV/FlatArrayBytesExports.cpp bulk-converts Bytes and JsArray Float.
+      List.map (\n -> ( ( "FNV", n ), Inspects [ ( "elm/bytes:Bytes", "Bytes" ), ( "eco/system:JsArray", "JsArray" ) ] )) [ "decodeFloat64Array", "encodeFloat64Array" ]
     , -- Json: elm-kernel-cpp/src/json/JsonExports.cpp
       List.map (\n -> ( ( "Json", n ), Inspects [ ( "elm/core:Array", "Array" ), ( "elm/core:Array", "Node" ), ( "elm/core:Elm.JsArray", "JsArray" ), ( "elm/core:Result", "Result" ), ( "elm/json:Json.Decode", "Decoder" ), ( "elm/json:Json.Decode", "Error" ), ( "elm/json:Json.Encode", "Value" ) ] )) [ "run", "runOnString" ]
     , -- Json: elm-kernel-cpp/src/json/JsonExports.cpp

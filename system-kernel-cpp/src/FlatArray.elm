@@ -1,9 +1,9 @@
 module FlatArray exposing
     ( FlatArray
-    , empty, initialize, repeat, fromList, fromArray
+    , empty, initialize, repeat, fromList, fromArray, fromBytesFloat64
     , isEmpty, length, get
     , append, slice
-    , toList, toIndexedList, toArray, toIndexedArray
+    , toList, toIndexedList, toArray, toIndexedArray, toBytesFloat64
     , map, indexedMap, foldl, foldr
     )
 
@@ -25,7 +25,7 @@ In a JavaScript build a `FlatArray` is a JavaScript array.
 
 # Creation
 
-@docs empty, initialize, repeat, fromList, fromArray
+@docs empty, initialize, repeat, fromList, fromArray, fromBytesFloat64
 
 
 # Query
@@ -40,7 +40,7 @@ In a JavaScript build a `FlatArray` is a JavaScript array.
 
 # Lists and Arrays
 
-@docs toList, toIndexedList, toArray, toIndexedArray
+@docs toList, toIndexedList, toArray, toIndexedArray, toBytesFloat64
 
 
 # Transform
@@ -50,6 +50,8 @@ In a JavaScript build a `FlatArray` is a JavaScript array.
 -}
 
 import Array exposing (Array)
+import Bytes exposing (Bytes, Endianness(..))
+import Eco.Kernel.FNV
 import JsArray exposing (JsArray)
 
 
@@ -274,3 +276,41 @@ foldl f acc (FlatArray array) =
 foldr : (a -> b -> b) -> b -> FlatArray a -> b
 foldr f acc (FlatArray array) =
     JsArray.foldr f acc array
+
+
+{-| Decode `count` contiguous IEEE-754 64-bit floats starting at byte `offset`
+in `bytes` into an unboxed `FlatArray Float`, returning `Nothing` if `offset` or
+`count` is negative or extends past the end of `bytes`.
+-}
+fromBytesFloat64 : Endianness -> Int -> Int -> Bytes -> Maybe (FlatArray Float)
+fromBytesFloat64 endianness offset count bytes =
+    let
+        avail =
+            Bytes.width bytes - offset
+    in
+    if offset < 0 || count < 0 || avail < 0 || count > avail // 8 then
+        Nothing
+
+    else if count == 0 then
+        Just empty
+
+    else
+        Just (FlatArray (kDecodeFloat64Array (endianness == LE) offset count bytes))
+
+
+{-| Encode every element of a `FlatArray Float` into contiguous IEEE-754 64-bit
+floats in the given byte order.
+-}
+toBytesFloat64 : Endianness -> FlatArray Float -> Bytes
+toBytesFloat64 endianness (FlatArray array) =
+    kEncodeFloat64Array (endianness == LE) array
+
+
+kDecodeFloat64Array : Bool -> Int -> Int -> Bytes -> JsArray Float
+kDecodeFloat64Array =
+    Eco.Kernel.FNV.decodeFloat64Array
+
+
+kEncodeFloat64Array : Bool -> JsArray Float -> Bytes
+kEncodeFloat64Array =
+    Eco.Kernel.FNV.encodeFloat64Array
