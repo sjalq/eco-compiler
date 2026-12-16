@@ -36,10 +36,13 @@
 
 #include "mlir/Conversion/LLVMCommon/ConversionTarget.h"
 #include "mlir/Conversion/LLVMCommon/TypeConverter.h"
+#include "mlir/Dialect/Arith/IR/Arith.h"
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Dialect/SCF/IR/SCF.h"
 #include "mlir/IR/Dominance.h"
+#include "mlir/IR/IRMapping.h"
+#include "mlir/IR/Matchers.h"
 #include "mlir/IR/SymbolTable.h"
 #include "mlir/Interfaces/ControlFlowInterfaces.h"
 #include "mlir/Pass/Pass.h"
@@ -48,6 +51,8 @@
 #include "llvm/ADT/DenseSet.h"
 #include "llvm/ADT/MapVector.h"
 #include "llvm/ADT/bit.h"
+#include <iterator>
+#include <optional>
 
 // The fused reads and writes below swap bytes (`LLVM::ByteSwapOp`) only for a big-endian request, which is
 // right only when the code runs on a little-endian host, as the JIT and AOT outputs of this build do. This file
@@ -357,6 +362,143 @@ static Value unitsToBytes(OpBuilder &b, Location loc, Value n, eco::SpanCursorTy
     if (w == 1)
         return n;
     return LLVM::MulOp::create(b, loc, i64, n, LLVM::ConstantOp::create(b, loc, i64, w));
+}
+
+//===----------------------------------------------------------------------===//
+// Adjacent checked reads from a published array
+//===----------------------------------------------------------------------===//
+
+// After inlining a checked get with a constant default, the two tests and
+// the read have this form (the short-circuit AND has become an scf.if):
+//
+//   ok = if not (i < length) then False else i >= 0
+//   x  = if not ok then default else load array i
+//
+// Recognise only this exact, side-effect-free slice. It can be moved as a
+// unit into the fallback of a single bounds check for several adjacent reads.
+struct CheckedRead {
+    eco::IntLtOp upper;
+    scf::IfOp read;
+    Value base;
+    int64_t offset;
+};
+
+// Match the two immediately preceding operations. Both results must belong
+// exclusively to the check so moving them cannot break another use.
+template <typename Op>
+static Op negatedGuard(scf::IfOp branch) {
+    auto negate = branch.getCondition().getDefiningOp<arith::XOrIOp>();
+    if (!negate || branch->getPrevNode() != negate || !negate->hasOneUse() ||
+        !matchPattern(negate.getRhs(), m_One()))
+        return {};
+    auto test = negate.getLhs().getDefiningOp<Op>();
+    if (!test || negate->getPrevNode() != test || test->getNumResults() != 1 || !test->hasOneUse())
+        return {};
+    return test;
+}
+
+static std::optional<CheckedRead> checkedRead(eco::SpanLoadOp load) {
+    if (!load.getPublished() || load.getResolved() || !load.getValue().getType().isIntOrFloat() ||
+        cast<eco::SpanCursorType>(load.getCursor().getType()).getFamily() != eco::SpanFamily::Array)
+        return std::nullopt;
+    auto read = dyn_cast<scf::IfOp>(load->getParentOp());
+    auto cursor = load.getCursor().getDefiningOp<eco::SpanCursorOp>();
+    if (!read || read->getNumResults() != 1 || !cursor || !cursor.getPublished() ||
+        cursor.getBuffer() != load.getBuffer() || !read.thenBlock()->without_terminator().empty() ||
+        !matchPattern(read.thenYield()->getOperand(0), m_Constant()) ||
+        &read.elseBlock()->front() != cursor || cursor->getNextNode() != load ||
+        load->getNextNode() != read.elseYield() || read.elseYield()->getOperand(0) != load.getValue())
+        return std::nullopt;
+    auto ok = negatedGuard<scf::IfOp>(read);
+    if (!ok || !ok.thenBlock()->without_terminator().empty() ||
+        !matchPattern(ok.thenYield()->getOperand(0), m_Zero()))
+        return std::nullopt;
+    auto lower = ok.elseYield()->getOperand(0).getDefiningOp<eco::IntGeOp>();
+    auto upper = negatedGuard<eco::IntLtOp>(ok);
+    Value index = load.getIndex();
+    if (!upper || !lower || &ok.elseBlock()->front() != lower || lower->getNextNode() != ok.elseYield() ||
+        lower.getLhs() != index || !matchPattern(lower.getRhs(), m_Zero()) || upper.getLhs() != index)
+        return std::nullopt;
+    auto len = upper.getRhs().getDefiningOp<eco::SpanLengthOp>();
+    if (!len || !len.getPublished() || len.getFamily() != eco::SpanFamily::Array ||
+        len.getBuffer() != load.getBuffer())
+        return std::nullopt;
+
+    APInt delta;
+    if (auto add = index.getDefiningOp<eco::IntAddOp>();
+        add && matchPattern(add.getRhs(), m_ConstantInt(&delta)) && delta.isIntN(32))
+        return CheckedRead{upper, read, add.getLhs(), static_cast<int64_t>(delta.getZExtValue())};
+    return CheckedRead{upper, read, index, 0};
+}
+
+static void combineReads(ArrayRef<CheckedRead> reads) {
+    auto first = reads.front(), last = reads.back();
+    auto loc = first.read.getLoc();
+    OpBuilder b(last.read);
+    b.setInsertionPointAfter(last.read);
+
+    // Array lengths are zero-extended i32s. The signed difference cannot
+    // overflow. The lower index may itself have wrapped, but if it is in
+    // [0, length - count], every consecutive index is in [0, length).
+    Value start = (first.offset < last.offset ? first : last).upper.getLhs();
+    Value count = arith::ConstantIntOp::create(b, loc, reads.size(), 64);
+    Value limit = arith::SubIOp::create(b, loc, first.upper.getRhs(), count);
+    Value zero = arith::ConstantIntOp::create(b, loc, 0, 64);
+    Value lo = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::sge, start, zero);
+    Value hi = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::sle, start, limit);
+    Value fits = arith::AndIOp::create(b, loc, lo, hi);
+
+    SmallVector<Type> types;
+    for (auto r : reads)
+        types.push_back(r.read.getResult(0).getType());
+    auto group = scf::IfOp::create(b, loc, types, fits, true);
+    OpBuilder fast = OpBuilder::atBlockBegin(group.thenBlock());
+    SmallVector<Value> hits, fallback;
+    for (auto r : reads) {
+        // Clone just the cursor and load. On a partial hit the original
+        // branches still choose each element's own default independently.
+        IRMapping map;
+        for (Operation &op : r.read.elseBlock()->without_terminator())
+            fast.clone(op, map);
+        hits.push_back(map.lookup(r.read.elseYield()->getOperand(0)));
+        Value result = r.read.getResult(0);
+        result.replaceAllUsesWith(group.getResult(fallback.size()));
+        fallback.push_back(result);
+        auto &slow = group.elseBlock()->getOperations();
+        slow.splice(slow.end(), r.read->getBlock()->getOperations(), r.upper->getIterator(),
+                    std::next(r.read->getIterator()));
+    }
+    scf::YieldOp::create(fast, loc, hits);
+    b.setInsertionPointToEnd(group.elseBlock());
+    scf::YieldOp::create(b, loc, fallback);
+}
+
+static void combineAdjacentReads(Operation *top) {
+    SmallVector<CheckedRead> reads;
+    top->walk([&](eco::SpanLoadOp load) {
+        if (auto read = checkedRead(load))
+            reads.push_back(*read);
+    });
+    for (size_t start = 0, end; start < reads.size(); start = end) {
+        int64_t step = 0;
+        for (end = start + 1; end < reads.size(); ++end) {
+            auto prev = reads[end - 1], next = reads[end];
+            int64_t delta = next.offset - prev.offset;
+            if (prev.base != next.base || prev.upper.getRhs() != next.upper.getRhs() ||
+                (delta != 1 && delta != -1) || (step && delta != step))
+                break;
+            // The only intervening operation allowed is the next index's
+            // addition. No call, collection, or use of a read can intervene.
+            Operation *op = prev.read->getNextNode();
+            if (isa_and_nonnull<eco::IntAddOp>(op) && op == next.upper.getLhs().getDefiningOp())
+                op = op->getNextNode();
+            if (op != next.upper.getOperation())
+                break;
+            step = delta;
+        }
+        if (end - start > 1)
+            combineReads(ArrayRef<CheckedRead>(reads).slice(start, end - start));
+    }
 }
 
 //===----------------------------------------------------------------------===//
@@ -2995,6 +3137,7 @@ struct SpanToLLVMPass : public PassWrapper<SpanToLLVMPass, OperationPass<ModuleO
     void getDependentDialects(DialectRegistry &registry) const override {
         registry.insert<LLVM::LLVMDialect>();
         registry.insert<eco::EcoDialect>();
+        registry.insert<arith::ArithDialect, scf::SCFDialect>();
     }
 
     void runOnOperation() override {
@@ -3054,6 +3197,7 @@ struct SpanToLLVMPass : public PassWrapper<SpanToLLVMPass, OperationPass<ModuleO
 
             SpanGCSafety gcSafety(symTable);
             for (size_t i = lo; i < hi; ++i) {
+                combineAdjacentReads(spanTops[i]);
                 if (failed(gcSafety.run(spanTops[i]))) {
                     anyFailed.store(true, std::memory_order_relaxed);
                     return;
