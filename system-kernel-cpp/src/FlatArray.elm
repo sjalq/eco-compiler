@@ -51,7 +51,7 @@ In a JavaScript build a `FlatArray` is a JavaScript array.
 
 import Array exposing (Array)
 import Bytes exposing (Bytes, Endianness(..))
-import Eco.Kernel.FNV
+import Eco.Kernel.FlatArray
 import JsArray exposing (JsArray)
 
 
@@ -308,9 +308,9 @@ toBytesFloat64 endianness (FlatArray array) =
 
 kDecodeFloat64Array : Bool -> Int -> Int -> Bytes -> JsArray Float
 kDecodeFloat64Array =
-    Eco.Kernel.FNV.decodeFloat64Array
+    Eco.Kernel.FlatArray.decodeFloat64Array
 
 
 kEncodeFloat64Array : Bool -> JsArray Float -> Bytes
 kEncodeFloat64Array =
-    Eco.Kernel.FNV.encodeFloat64Array
+    Eco.Kernel.FlatArray.encodeFloat64Array

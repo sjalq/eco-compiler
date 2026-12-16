@@ -585,22 +585,22 @@ rows =
             , evidence = "system-kernel-cpp/src/eco-system/Crypto/CryptoExports.cpp:Eco_Kernel_Crypto_sha256Hex"
         }
       )
-    , ( ( "Eco", "FNV", "decodeFloat64Array" )
+    , ( ( "Eco", "FlatArray", "decodeFloat64Array" )
         -- FlatArray.fromBytesFloat64: reads raw Float64 bytes into a freshly
         -- allocated unboxed JsArray Float without retaining the Bytes input.
       , { auditedPure
             | params = [ PBorrowed, PBorrowed, PBorrowed, PBorrowed ]
             , gcAlloc = GcUnbounded
-            , evidence = "system-kernel-cpp/src/eco-system/FNV/FlatArrayBytesExports.cpp:Eco_Kernel_FNV_decodeFloat64Array"
+            , evidence = "system-kernel-cpp/src/eco-system/FlatArray/FlatArrayExports.cpp:Eco_Kernel_FlatArray_decodeFloat64Array"
         }
       )
-    , ( ( "Eco", "FNV", "encodeFloat64Array" )
+    , ( ( "Eco", "FlatArray", "encodeFloat64Array" )
         -- FlatArray.toBytesFloat64: copies raw Float64 elements into a freshly
         -- allocated ByteBuffer without retaining the JsArray input.
       , { auditedPure
             | params = [ PBorrowed, PBorrowed ]
             , gcAlloc = GcUnbounded
-            , evidence = "system-kernel-cpp/src/eco-system/FNV/FlatArrayBytesExports.cpp:Eco_Kernel_FNV_encodeFloat64Array"
+            , evidence = "system-kernel-cpp/src/eco-system/FlatArray/FlatArrayExports.cpp:Eco_Kernel_FlatArray_encodeFloat64Array"
         }
       )
     , ( ( "Eco", "Dynamic", "isSupported" )

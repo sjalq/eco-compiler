@@ -249,7 +249,7 @@ checkedSafe =
     , ( ( "elm/parser:Parser.Advanced", "Token" ), "built and read by Elm code only" )
     , ( ( "eco/kernel:Eco.MVar", "MVar" ), "MVarExports.cpp:30 takes the raw Int id; Elm code wraps it" )
     , ( ( "eco/experimental:Dynamic.Internal", "Type" ), "built and read by Elm code only; DynamicExports.cpp takes and returns its Int id" )
-    , ( ( "eco/system:FlatArray", "FlatArray" ), "built and read by Elm code only; FlatArrayBytesExports.cpp takes and returns JsArray Float and Bytes" )
+    , ( ( "eco/system:FlatArray", "FlatArray" ), "built and read by Elm code only; FlatArrayExports.cpp takes and returns JsArray Float and Bytes" )
     ]
 
 
@@ -432,8 +432,8 @@ inspectingKernels =
     , -- FNV: system-kernel-cpp/src/eco-system/FNV/FNVExports.cpp builds and reads Hash.Hashed (HEAP_089);
       -- its value is a type-variable value only moved.
       List.map (\n -> ( ( "FNV", n ), Inspects [ ( "eco/system:Hash", "Hashed" ) ] )) [ "hashed", "value" ]
-    , -- FNV: system-kernel-cpp/src/eco-system/FNV/FlatArrayBytesExports.cpp bulk-converts Bytes and JsArray Float.
-      List.map (\n -> ( ( "FNV", n ), Inspects [ ( "elm/bytes:Bytes", "Bytes" ), ( "eco/system:JsArray", "JsArray" ) ] )) [ "decodeFloat64Array", "encodeFloat64Array" ]
+    , -- FlatArray: system-kernel-cpp/src/eco-system/FlatArray/FlatArrayExports.cpp bulk-converts Bytes and JsArray Float.
+      List.map (\n -> ( ( "FlatArray", n ), Inspects [ ( "elm/bytes:Bytes", "Bytes" ), ( "eco/system:JsArray", "JsArray" ) ] )) [ "decodeFloat64Array", "encodeFloat64Array" ]
     , -- Json: elm-kernel-cpp/src/json/JsonExports.cpp
       List.map (\n -> ( ( "Json", n ), Inspects [ ( "elm/core:Array", "Array" ), ( "elm/core:Array", "Node" ), ( "elm/core:Elm.JsArray", "JsArray" ), ( "elm/core:Result", "Result" ), ( "elm/json:Json.Decode", "Decoder" ), ( "elm/json:Json.Decode", "Error" ), ( "elm/json:Json.Encode", "Value" ) ] )) [ "run", "runOnString" ]
     , -- Json: elm-kernel-cpp/src/json/JsonExports.cpp

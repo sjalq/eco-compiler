@@ -91,6 +91,20 @@ main =
                 sliceOffDec =
                     FlatArray.fromBytesFloat64 BE 96 (List.length sample) padded
 
+                unaligned =
+                    BE.encode
+                        (BE.sequence
+                            [ BE.unsignedInt8 0xAA
+                            , BE.unsignedInt8 0xBB
+                            , BE.unsignedInt8 0xCC
+                            , BE.bytes leFast
+                            , BE.unsignedInt8 0xDD
+                            ]
+                        )
+
+                unalignedDec =
+                    FlatArray.fromBytesFloat64 LE 3 (List.length sample) unaligned
+
                 emptyBytes =
                     FlatArray.toBytesFloat64 BE FlatArray.empty
 
@@ -115,17 +129,26 @@ main =
                 largeDec =
                     FlatArray.fromBytesFloat64 BE 0 4096 largeBe
 
+                largeLe =
+                    FlatArray.toBytesFloat64 LE largeArr
+
+                largeLeDec =
+                    FlatArray.fromBytesFloat64 LE 0 4096 largeLe
+
                 largeOk =
                     Bytes.width largeBe == 4096 * 8
                         && largeDec == Just largeArr
                         && (Maybe.map (FlatArray.toBytesFloat64 BE >> Crypto.Hash.sha256Hex) largeDec == Just (Crypto.Hash.sha256Hex largeBe))
+                        && Bytes.width largeLe == 4096 * 8
+                        && largeLeDec == Just largeArr
+                        && (Maybe.map (FlatArray.toBytesFloat64 LE >> Crypto.Hash.sha256Hex) largeLeDec == Just (Crypto.Hash.sha256Hex largeLe))
 
                 lines =
                     [ "be-roundtrip: " ++ boolString (beDec == Just arr)
                     , "le-roundtrip: " ++ boolString (leDec == Just arr)
                     , "be-matches-encoder: " ++ boolString (Crypto.Hash.sha256Hex beFast == Crypto.Hash.sha256Hex beRef)
                     , "le-matches-encoder: " ++ boolString (Crypto.Hash.sha256Hex leFast == Crypto.Hash.sha256Hex leRef)
-                    , "slice-decode: " ++ boolString (sliceDec == Just arr && sliceOffDec == Just arr)
+                    , "slice-decode: " ++ boolString (sliceDec == Just arr && sliceOffDec == Just arr && unalignedDec == Just arr)
                     , "empty-ok: " ++ boolString emptyOk
                     , "bounds-ok: " ++ boolString boundsOk
                     , "large-roundtrip: " ++ boolString largeOk

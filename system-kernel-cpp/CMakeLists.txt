@@ -324,8 +324,7 @@ target_link_libraries(EcoSystem_Dom PRIVATE ElmKernel_VirtualDom)
 # elm-kernel-cpp's headers. Their trie nodes are elm/core JsArrays, through elm/core's own JsArray
 # kernel (plans/retire-jsarray2.md).
 eco_system_module(FNV          POSIX
-    src/eco-system/FNV/FNVExports.cpp
-    src/eco-system/FNV/FlatArrayBytesExports.cpp)
+    src/eco-system/FNV/FNVExports.cpp)
 # Cryptographic hashing (Crypto.Hash): SHA-256 on OpenSSL EVP (POSIX) or
 # portable FIPS 180-4 (Windows). OpenSSL is already on every POSIX AOT link.
 eco_system_module(Crypto       POSIX
@@ -340,6 +339,9 @@ eco_system_module(Bitmap       POSIX
 # SeqDictTrie copies a SeqDict trie for SeqDict.map (SeqDictTrieExports.cpp).
 eco_system_module(SeqDictTrie  POSIX
     src/eco-system/SeqDictTrie/SeqDictTrieExports.cpp)
+# FlatArray bulk-converts between Bytes and unboxed JsArray Float (FlatArrayExports.cpp).
+eco_system_module(FlatArray    POSIX
+    src/eco-system/FlatArray/FlatArrayExports.cpp)
 # Dynamic's and Json.Auto's kernels moved to eco/experimental (experimental-kernel-cpp/,
 # plans/eco-experimental-package.md).
 foreach(mod FNV SeqDictTrie)

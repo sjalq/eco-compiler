@@ -857,12 +857,12 @@ facts =
                 { scope = Transports
                 }
           )
-        , ( ( "Eco", "FNV", "decodeFloat64Array" )
+        , ( ( "Eco", "FlatArray", "decodeFloat64Array" )
           , TypeFaithful
                 { scope = Inert
                 }
           )
-        , ( ( "Eco", "FNV", "encodeFloat64Array" )
+        , ( ( "Eco", "FlatArray", "encodeFloat64Array" )
           , TypeFaithful
                 { scope = Inert
                 }
