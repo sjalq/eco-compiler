@@ -10,7 +10,7 @@ the constructor's arguments directly. Inlining creates many such sites; folding
 them saves the allocation of `x` when nothing else uses it, and the tag test
 always.
 
-A site is folded only when
+A case on a directly bound constructor is folded only when
 
   - every argument of the constructor call is trivial (a local variable, a
     global, a literal or unit), so that using it in place of a field read
@@ -26,6 +26,11 @@ leaves, has its `let` chain floated above it first (`floatOut`), so that `C ...`
 bound to.
 
 After folding, a binding `x = C ...` that nothing uses any more is dropped.
+
+An immediate case on a conditional producer can also disappear. For example,
+`let x = if ok then Just (load i) else Nothing in case x of ...` can run
+each branch in the corresponding arm of the `if`. The load stays under its
+guard and runs exactly once on that path. See `foldConditional`.
 
 `run` always counts the sites (the K0 census: `sites`, `trivialArgs`,
 `rootOnly`) and folds them only when `fold` is set.
@@ -45,6 +50,8 @@ import System.Crash
 
 
 {-| The census of known-constructor `case` sites, and the folds made.
+`conditional` counts eligible conditional sites, included in `sites` and
+`rootOnly`. Only directly bound constructors need the `trivialArgs` test.
 -}
 type alias Stats =
     { sites : Int
@@ -52,12 +59,13 @@ type alias Stats =
     , rootOnly : Int
     , folded : Int
     , bindingsDropped : Int
+    , conditional : Int
     }
 
 
 emptyStats : Stats
 emptyStats =
-    { sites = 0, trivialArgs = 0, rootOnly = 0, folded = 0, bindingsDropped = 0 }
+    { sites = 0, trivialArgs = 0, rootOnly = 0, folded = 0, bindingsDropped = 0, conditional = 0 }
 
 
 {-| The statistics as one line for the inline report.
@@ -74,6 +82,8 @@ renderStats s =
         ++ String.fromInt s.folded
         ++ " bindingsDropped="
         ++ String.fromInt s.bindingsDropped
+        ++ " conditional="
+        ++ String.fromInt s.conditional
 
 
 {-| A constructor whose node is known: its name and number of fields.
@@ -166,7 +176,7 @@ rewriteNode env node st =
 
 
 {-| Whether `expr` binds a known constructor value with a `let`, directly or at
-the end of a `let` chain (`floatOut`): only then can it hold a site. A read-only
+the end of a `let` chain (`floatOut`), or matches a conditional producer. A read-only
 scan, so that `walk`, which rebuilds what it visits, runs only where it can
 count or fold something.
 -}
@@ -176,8 +186,8 @@ hasCandidate env expr =
         (\sub found ->
             found
                 || (case sub of
-                        MonoLet (Mono.MonoDef _ bound) _ _ ->
-                            knownOf env (chainEnd bound) /= Nothing
+                        MonoLet (Mono.MonoDef name bound) body _ ->
+                            knownOf env (chainEnd bound) /= Nothing || isConditionalCase name bound body
 
                         _ ->
                             False
@@ -302,6 +312,133 @@ chainEnd e =
             e
 
 
+{-| The consumer must be the entire body. A second use of the result
+outside the case would still need the original constructor.
+-}
+isConditionalCase : String -> MonoExpr -> MonoExpr -> Bool
+isConditionalCase name bound body =
+    case body of
+        MonoCase _ scrut _ _ _ ->
+            name == scrut && endsInIf bound
+
+        _ ->
+            False
+
+
+endsInIf : MonoExpr -> Bool
+endsInIf expr =
+    case expr of
+        MonoLet (Mono.MonoDef _ _) rest _ ->
+            endsInIf rest
+
+        MonoDestruct _ rest _ ->
+            endsInIf rest
+
+        MonoIf [ _ ] _ _ ->
+            True
+
+        _ ->
+            False
+
+
+{-| Sink the case into a two-way conditional that builds a unary or a
+nullary constructor. The unary arm must read the field and the nullary
+arm must not use the scrutinee, so they cannot choose the same branch.
+This moves each branch once, without duplicating code or closure ids.
+Keep the producer's bindings in order and reject capture across them.
+-}
+foldConditional : Env -> String -> MonoExpr -> MonoExpr -> Maybe MonoExpr
+foldConditional env name bound body =
+    case body of
+        MonoCase _ scrut decider jumps t ->
+            let
+                branch known =
+                    evalDecider scrut known.ctor decider
+                        |> Maybe.andThen (resolveChoice jumps)
+                        |> Maybe.andThen (bindConditionalField scrut known)
+
+                visit expr =
+                    case expr of
+                        MonoLet ((Mono.MonoDef n _) as def) rest _ ->
+                            if usesName n body then
+                                Nothing
+
+                            else
+                                Maybe.map (\e -> MonoLet def e t) (visit rest)
+
+                        MonoDestruct ((Mono.MonoDestructor n _ _) as d) rest _ ->
+                            if usesName n body then
+                                Nothing
+
+                            else
+                                Maybe.map (\e -> MonoDestruct d e t) (visit rest)
+
+                        MonoIf [ ( cond, yes ) ] no _ ->
+                            case ( knownOf env yes, knownOf env no ) of
+                                ( Just a, Just b ) ->
+                                    if List.isEmpty a.args /= List.isEmpty b.args then
+                                        Maybe.map2 (\y n -> MonoIf [ ( cond, y ) ] n t) (branch a) (branch b)
+
+                                    else
+                                        Nothing
+
+                                _ ->
+                                    Nothing
+
+                        _ ->
+                            Nothing
+            in
+            if isConditionalCase name bound body && not (usesName name bound) then
+                visit bound
+
+            else
+                Nothing
+
+        _ ->
+            Nothing
+
+
+{-| Replace exactly one leading field read with a strict binding, even
+when the field is a call. An immediate projection needs no binding.
+Leave the case alone if either branch also needs the whole value.
+-}
+bindConditionalField : String -> Known -> MonoExpr -> Maybe MonoExpr
+bindConditionalField scrut known branch =
+    case ( known.args, branch ) of
+        ( [], _ ) ->
+            if usesName scrut branch then
+                Nothing
+
+            else
+                Just branch
+
+        ( [ arg ], MonoDestruct (Mono.MonoDestructor field (Mono.MonoIndex 0 (Mono.CustomContainer ctor) _ (Mono.MonoRoot root _)) ty) inner t ) ->
+            if root /= scrut || ctor /= known.ctor || ty /= Mono.typeOf arg || usesName scrut inner then
+                Nothing
+
+            else if inner == MonoVarLocal field ty then
+                Just arg
+
+            else if usesName field arg then
+                Nothing
+
+            else
+                Just (MonoLet (Mono.MonoDef field arg) inner t)
+
+        _ ->
+            Nothing
+
+
+resolveChoice : List ( Int, MonoExpr ) -> Mono.MonoChoice -> Maybe MonoExpr
+resolveChoice jumps choice =
+    case choice of
+        Mono.Inline e ->
+            Just e
+
+        Mono.Jump i ->
+            List.filter (\( j, _ ) -> j == i) jumps |> List.head |> Maybe.map Tuple.second
+
+
 walk : Env -> Dict String Known -> MonoExpr -> Stats -> ( MonoExpr, Stats )
 walk env knowns expr st =
     case expr of
@@ -315,9 +452,12 @@ walk env knowns expr st =
                         ( bound1, st1 ) =
                             walk env knowns bound st
 
+                        constructor =
+                            knownOf env bound1
+
                         knowns1 =
                             shadow [ name ] knowns
-                                |> (case knownOf env bound1 of
+                                |> (case constructor of
                                         Just k ->
                                             Dict.insert name k
 
@@ -329,11 +469,28 @@ walk env knowns expr st =
                             walk env knowns1 body st1
                     in
                     -- A constructor value is pure: once no case or other use reads it, the binding goes.
-                    if env.fold && knownOf env bound1 /= Nothing && st2.folded > st1.folded && not (usesName name body1) then
+                    if env.fold && constructor /= Nothing && st2.folded > st1.folded && not (usesName name body1) then
                         ( body1, { st2 | bindingsDropped = st2.bindingsDropped + 1 } )
 
                     else
-                        ( MonoLet (Mono.MonoDef name bound1) body1 t, st2 )
+                        case foldConditional env name bound1 body1 of
+                            Just folded ->
+                                let
+                                    counted =
+                                        { st2
+                                            | sites = st2.sites + 1
+                                            , rootOnly = st2.rootOnly + 1
+                                            , conditional = st2.conditional + 1
+                                        }
+                                in
+                                if env.fold then
+                                    ( folded, { counted | folded = counted.folded + 1, bindingsDropped = counted.bindingsDropped + 1 } )
+
+                                else
+                                    ( MonoLet (Mono.MonoDef name bound1) body1 t, counted )
+
+                            Nothing ->
+                                ( MonoLet (Mono.MonoDef name bound1) body1 t, st2 )
 
         MonoLet (Mono.MonoTailDef name params bound) body t ->
             let
@@ -404,16 +561,7 @@ walk env knowns expr st =
                     in
                     case ( env.fold && trivial, decided ) of
                         ( True, Just choice ) ->
-                            let
-                                chosen =
-                                    case choice of
-                                        Mono.Inline e ->
-                                            Just e
-
-                                        Mono.Jump i ->
-                                            List.filter (\( j, _ ) -> j == i) jumps |> List.head |> Maybe.map Tuple.second
-                            in
-                            case chosen of
+                            case resolveChoice jumps choice of
                                 Just e ->
                                     walk env knowns (bindFields scrut known e) { st1 | folded = st1.folded + 1 }
 

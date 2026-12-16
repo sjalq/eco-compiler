@@ -12,12 +12,13 @@ matching on it.
   - `enum`: a nullary constructor of a type whose other constructors have fields.
   - `kept`: the value is matched and also used after the `case`, so it is still built.
   - `boxed`: a constructor whose one field is a `String`.
+  - `guarded`: a computed field is read twice, or not computed at all on the other path.
 
 ## eco
 
 Exercises `Compiler.MonoOpt.KnownCtorCase` (plans/constructor-representation-levels.md K1,
 `repr.knownCtorCase`). The CHECK-MLIR-NOT lines assert that the folded sites build no value:
-each of `KcPair`, `KcRect`, `KcLit` and `KcStep` is built only where the pass folds it, so no
+each of `KcPair`, `KcRect`, `KcLit`, `KcStep` and `KcHit` is built only where the pass folds it, so no
 `eco.construct.custom` names them. `KcKeep` is still built (`kept`), which a CHECK-MLIR line
 asserts, since the fold must not drop a binding that is used after the `case`.
 
@@ -30,10 +31,12 @@ asserts, since the fold must not drop a binding that is used after the `case`.
 -- CHECK: enum: "none"
 -- CHECK: kept: 9
 -- CHECK: boxed: "eco!"
+-- CHECK: guarded: [3,2,50]
 -- CHECK-MLIR-NOT: constructor = "KcPair"
 -- CHECK-MLIR-NOT: constructor = "KcRect"
 -- CHECK-MLIR-NOT: constructor = "KcLit"
 -- CHECK-MLIR-NOT: constructor = "KcStep"
+-- CHECK-MLIR-NOT: constructor = "KcHit"
 -- CHECK-MLIR: constructor = "KcKeep"
 
 import Html exposing (text)
@@ -74,6 +77,27 @@ type Keep
 type Label
     = KcBox String
     | KcEmpty
+
+
+type Lookup
+    = KcMiss
+    | KcHit Int
+
+
+guarded : Int -> Int
+guarded n =
+    case
+        if n <= 0 then
+            KcMiss
+
+        else
+            KcHit (20 // n)
+    of
+        KcMiss ->
+            2 - n
+
+        KcHit x ->
+            x * x + x * x
 
 
 offset : Int
@@ -229,5 +253,8 @@ main =
 
         _ =
             Debug.log "boxed" (boxed "eco")
+
+        _ =
+            Debug.log "guarded" (List.map guarded [ -1, 0, 4 ])
     in
     text "done"

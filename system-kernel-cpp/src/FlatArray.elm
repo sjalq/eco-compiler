@@ -146,7 +146,8 @@ length (FlatArray array) =
 -}
 get : Int -> FlatArray a -> Maybe a
 get index (FlatArray array) =
-    if index >= 0 && index < JsArray.length array then
+    -- Check the upper bound first so inlined reads can share the length.
+    if index < JsArray.length array && index >= 0 then
         Just (JsArray.unsafeGet index array)
 
     else

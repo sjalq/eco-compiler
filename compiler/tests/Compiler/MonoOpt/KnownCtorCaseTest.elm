@@ -11,6 +11,8 @@ module Compiler.MonoOpt.KnownCtorCaseTest exposing (suite)
     nested x = let m = Full (WorkA x) in case m of Full (WorkA n) -> n ; _ -> 0
     enum x = let w = Idle in case w of Idle -> x ; _ -> 0
     wrapped x = let w = (let a = x + 1 in WorkB a a) in case w of WorkB p _ -> p ; _ -> 0
+    guarded x = let g = if x > 0 then WorkA (x * 3) else Idle in case g of WorkA n -> n + n ; _ -> x
+    escapes x = let e = if x > 0 then WorkA x else Idle in case e of WorkA n -> value e + n ; _ -> 0
 
 A local `Holder` stands in for `Maybe`: in this test pipeline the elm/core
 constructors are externs (interfaces only), with no constructor node to know.
@@ -27,7 +29,8 @@ The tests establish:
   - a constructor call at the end of a `let` chain, the shape inlining a function that builds
     the value leaves (`wrapped`), is a site: the chain's bindings are floated above the
     constructor's binding;
-  - after the fold no `case` in the graph still scrutinizes a folded binding.
+  - a guarded, nontrivial field may be bound once inside its arm, but a
+    branch using the original value must keep its constructor and case.
 
 -}
 
@@ -41,6 +44,7 @@ import Compiler.AST.SourceBuilder
         , caseExpr
         , ctorExpr
         , define
+        , ifExpr
         , intExpr
         , letExpr
         , makeModuleWithTypedDefsUnionsAliases
@@ -130,6 +134,41 @@ program =
                     (caseExpr (varExpr "w") [ ( pCtor "WorkB" [ pVar "p", pAnything ], varExpr "p" ), ( pAnything, intExpr 0 ) ])
                 )
 
+        positive =
+            binopsExpr [ ( varExpr "x", ">" ) ] (intExpr 0)
+
+        guarded : TypedDef
+        guarded =
+            fn "guarded"
+                (letExpr
+                    [ define "g" [] (ifExpr positive (callExpr (ctorExpr "WorkA") [ binopsExpr [ ( varExpr "x", "*" ) ] (intExpr 3) ]) (ctorExpr "Idle")) ]
+                    (caseExpr (varExpr "g")
+                        [ ( pCtor "WorkA" [ pVar "n" ], binopsExpr [ ( varExpr "n", "+" ) ] (varExpr "n") )
+                        , ( pAnything, varExpr "x" )
+                        ]
+                    )
+                )
+
+        value : TypedDef
+        value =
+            { name = "value"
+            , args = [ pVar "w" ]
+            , tipe = tLambda (tType "Work" []) tInt
+            , body = caseExpr (varExpr "w") [ ( pCtor "WorkA" [ pVar "n" ], varExpr "n" ), ( pAnything, intExpr 0 ) ]
+            }
+
+        escapes : TypedDef
+        escapes =
+            fn "escapes"
+                (letExpr
+                    [ define "e" [] (ifExpr positive (callExpr (ctorExpr "WorkA") [ varExpr "x" ]) (ctorExpr "Idle")) ]
+                    (caseExpr (varExpr "e")
+                        [ ( pCtor "WorkA" [ pVar "n" ], binopsExpr [ ( callExpr (varExpr "value") [ varExpr "e" ], "+" ) ] (varExpr "n") )
+                        , ( pAnything, intExpr 0 )
+                        ]
+                    )
+                )
+
         testValue : TypedDef
         testValue =
             { name = "testValue"
@@ -141,11 +180,13 @@ program =
                     , ( callExpr (varExpr "callArg") [ intExpr 2 ], "+" )
                     , ( callExpr (varExpr "nested") [ intExpr 3 ], "+" )
                     , ( callExpr (varExpr "wrapped") [ intExpr 5 ], "+" )
+                    , ( callExpr (varExpr "guarded") [ intExpr 6 ], "+" )
+                    , ( callExpr (varExpr "escapes") [ intExpr 7 ], "+" )
                     ]
                     (callExpr (varExpr "enum") [ intExpr 4 ])
             }
     in
-    makeModuleWithTypedDefsUnionsAliases "TestMod" [ direct, callArg, nested, enum, wrapped, testValue ] [ work, holder ] []
+    makeModuleWithTypedDefsUnionsAliases "TestMod" [ direct, callArg, nested, enum, wrapped, guarded, value, escapes, testValue ] [ work, holder ] []
 
 
 graph : () -> Result String Mono.MonoGraph
@@ -196,14 +237,15 @@ suite =
                                 KnownCtorCase.run { fold = False } g
                         in
                         Expect.all
-                            [ \_ -> Expect.equal stats.sites 5
+                            [ \_ -> Expect.equal stats.sites 6
                             , \_ -> Expect.equal stats.trivialArgs 3
-                            , \_ -> Expect.equal stats.rootOnly 4
+                            , \_ -> Expect.equal stats.rootOnly 5
+                            , \_ -> Expect.equal stats.conditional 1
                             , \_ -> Expect.equal stats.folded 0
                             , \_ -> Expect.equal (scrutinees g1) (scrutinees g)
                             ]
                             ()
-        , test "the fold takes the trivial, root-only sites and drops their bindings" <|
+        , test "the fold drops direct and guarded bindings but keeps an escaping constructor" <|
             \_ ->
                 case graph () of
                     Err msg ->
@@ -215,9 +257,12 @@ suite =
                                 KnownCtorCase.run { fold = True } g
                         in
                         Expect.all
-                            [ \_ -> Expect.equal stats.folded 3
-                            , \_ -> Expect.equal stats.bindingsDropped 3
-                            , \_ -> Expect.equal (List.length (scrutinees g1)) (List.length (scrutinees g) - 3)
+                            [ \_ -> Expect.equal stats.folded 4
+                            , \_ -> Expect.equal stats.bindingsDropped 4
+                            , \_ -> Expect.equal stats.conditional 1
+                            , \_ -> Expect.equal (List.length (scrutinees g1)) (List.length (scrutinees g) - 4)
+                            , \_ -> Expect.equal (List.member "g" (scrutinees g1)) False
+                            , \_ -> Expect.equal (List.member "e" (scrutinees g1)) True
                             ]
                             ()
         ]

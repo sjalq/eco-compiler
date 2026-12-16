@@ -1062,7 +1062,8 @@ elm/bytes primitives themselves at each call site. `Bytes.Encode.encode` and
 `Bytes.Decode.decode` are not listed. (The compiler-specific entries are to be
 reviewed: plans/seqdict-hash-once-per-function.md §12.)
 
-The `eco/system` entries are the SeqDict and SeqSet wrappers that hash their
+Inlining `FlatArray.get` exposes its guarded constructor to `KnownCtorCase`.
+The other `eco/system` entries are the SeqDict and SeqSet wrappers that hash their
 key and call the worker that takes the hash. Inlined, the `FNV.hash` call is in
 the caller, where the hash mode of `Compiler.MonoOpt.Cse` merges it with
 another hash of the same key (plans/seqdict-hash-once-per-function.md).
@@ -1144,6 +1145,9 @@ defaultWhitelist =
     , "the-sett/elm-mlir:Mlir.Bytecode.VarInt.encodeVarInt"
     , "the-sett/elm-mlir:Mlir.Bytecode.VarInt.encodeSignedVarInt"
     , "the-sett/elm-mlir:Mlir.Bytecode.Section.encodeSection"
+
+    -- Let a caller that only reads the element or a default avoid building a Maybe.
+    , "eco/system:FlatArray.get"
 
     -- eco/system SeqDict, SeqSet and Kv wrappers that hash their key (see the docstring)
     , "eco/system:SeqDict.get"
