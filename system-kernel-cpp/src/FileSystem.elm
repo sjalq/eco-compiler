@@ -717,7 +717,8 @@ defaultWriteOptions =
 
 With either option on, the file is opened (emptying an existing one, or failing with
 [FileExists](#ErrorKind) for `createNew`), written from the beginning, flushed for `sync`, and closed. If a step after the
-open fails, closing the file is still attempted, and the first failure is the one reported.
+open fails, closing the file is still attempted (and with `createNew = True`, removing the newly created file is also
+attempted), and the first failure is the one reported.
 
 -}
 writeFileWith : WriteOptions -> Bytes -> Path -> Task Error Path
@@ -883,8 +884,7 @@ Fails with [NotADirectory](#ErrorKind) when `path` is not a directory. On macOS 
 -}
 syncDirectory : Path -> Task Error Path
 syncDirectory path =
-    kSyncDirectories [ Path.toPosixString path ]
-        |> withPath path
+    syncDirectories [ path ]
         |> Task.map (\_ -> path)
 
 
@@ -906,33 +906,33 @@ syncDirectories paths =
 
         firstPath :: _ ->
             let
-                pairs =
-                    List.map (\p -> ( p, Path.toPosixString p )) paths
+                pathAt idx remaining =
+                    case remaining of
+                        [] ->
+                            firstPath
 
-                findErrorPath message =
-                    let
-                        go remaining =
-                            case remaining of
-                                [] ->
-                                    firstPath
+                        p :: rest ->
+                            if idx <= 0 then
+                                p
 
-                                ( p, raw ) :: rest ->
-                                    if String.endsWith (" '" ++ raw ++ "'") message then
-                                        p
-
-                                    else
-                                        go rest
-                    in
-                    go pairs
+                            else
+                                pathAt (idx - 1) rest
             in
-            kSyncDirectories (List.map Tuple.second pairs)
-                |> Task.mapError
-                    (\( code, message ) ->
-                        FileSystem.Internal.Error
-                            { path = findErrorPath message
-                            , code = code
-                            , message = message
-                            }
+            kSyncDirectories (List.map Path.toPosixString paths)
+                |> withPath firstPath
+                |> Task.andThen
+                    (\( failIdx, code, message ) ->
+                        if failIdx < 0 then
+                            Task.succeed ()
+
+                        else
+                            Task.fail
+                                (FileSystem.Internal.Error
+                                    { path = pathAt failIdx paths
+                                    , code = code
+                                    , message = message
+                                    }
+                                )
                     )
 
 
@@ -1487,9 +1487,10 @@ kWriteFileWith =
     Eco.Kernel.FileSystem.writeFileWith
 
 
-{-| Flushes each directory path in the list to permanent storage.
+{-| Flushes each directory path in the list to permanent storage. Succeeds with `( -1, "", "" )` on
+success or `( failingIndex, code, message )` when syncing an entry fails.
 -}
-kSyncDirectories : List String -> Task ( String, String ) ()
+kSyncDirectories : List String -> Task ( String, String ) ( Int, String, String )
 kSyncDirectories =
     Eco.Kernel.FileSystem.syncDirectories
 

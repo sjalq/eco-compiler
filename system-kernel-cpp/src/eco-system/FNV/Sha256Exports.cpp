@@ -24,7 +24,6 @@
 #include <cstddef>
 #include <cstdint>
 #include <cstring>
-#include <string>
 
 #ifndef _WIN32
 #include <openssl/sha.h>
@@ -142,10 +141,18 @@ extern "C" Elm::HPtr Eco_Kernel_FNV_sha256Hex(Elm::HPtr bytes) {
         '0', '1', '2', '3', '4', '5', '6', '7',
         '8', '9', 'a', 'b', 'c', 'd', 'e', 'f',
     };
-    std::string hex(64, '0');
-    for (size_t i = 0; i < 32; ++i) {
-        hex[i * 2] = kHex[digest[i] >> 4];
-        hex[i * 2 + 1] = kHex[digest[i] & 0x0Fu];
+    if (Allocator::instance().getConfig().utf8_strings_enabled) {
+        u8 hex[64];
+        for (size_t i = 0; i < 32; ++i) {
+            hex[i * 2] = static_cast<u8>(kHex[digest[i] >> 4]);
+            hex[i * 2 + 1] = static_cast<u8>(kHex[digest[i] & 0x0Fu]);
+        }
+        return Elm::HPtr::fromBits(hpBits(StringOps::makeUtf8LeafFromBytes(hex, 64)));
     }
-    return Elm::HPtr::fromBits(hpBits(alloc::allocStringFromUTF8(hex)));
+    u16 hex[64];
+    for (size_t i = 0; i < 32; ++i) {
+        hex[i * 2] = static_cast<u16>(kHex[digest[i] >> 4]);
+        hex[i * 2 + 1] = static_cast<u16>(kHex[digest[i] & 0x0Fu]);
+    }
+    return Elm::HPtr::fromBits(hpBits(alloc::allocString(hex, 64)));
 }

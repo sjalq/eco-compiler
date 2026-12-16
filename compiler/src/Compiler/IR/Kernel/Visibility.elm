@@ -249,6 +249,7 @@ checkedSafe =
     , ( ( "elm/parser:Parser.Advanced", "Token" ), "built and read by Elm code only" )
     , ( ( "eco/kernel:Eco.MVar", "MVar" ), "MVarExports.cpp:30 takes the raw Int id; Elm code wraps it" )
     , ( ( "eco/experimental:Dynamic.Internal", "Type" ), "built and read by Elm code only; DynamicExports.cpp takes and returns its Int id" )
+    , ( ( "eco/system:FlatArray", "FlatArray" ), "built and read by Elm code only; FlatArrayBytesExports.cpp takes and returns JsArray Float and Bytes" )
     ]
 
 

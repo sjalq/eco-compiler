@@ -1024,8 +1024,9 @@ public:
     // `gc-leaf-function` passthrough. An scf op or `eco.case` is one only if
     // something inside it is; any other op with regions is one. Other LLVM
     // ops and terminators are not. A pure op is one only if it is an
-    // `eco.construct.*` (list, tuple, record, custom) or `eco.box`. Any other
-    // op is. Answers are memoized per op.
+    // `eco.construct.*` (list, tuple, record, custom), `eco.box`,
+    // `eco.papCreate`, `eco.papCreateGroup`, or `eco.project.list_tail`. Any
+    // other op is. Answers are memoized per op.
     bool mayCollect(Operation *op) {
         auto it = memo.find(op);
         if (it != memo.end())
@@ -1192,10 +1193,13 @@ private:
         if (inDialect(op, "llvm"))
             return false; // non-call LLVM ops
         if (isPure(op))
-            // Pure but allocating (EcoGCPrepare's may-alloc set).
+            // Pure but allocating (EcoGCPrepare's may-alloc set, plus closures
+            // and hybrid list tails whose slow paths allocate).
             return isa<eco::ListConstructOp, eco::Tuple2ConstructOp,
                        eco::Tuple3ConstructOp, eco::RecordConstructOp,
-                       eco::CustomConstructOp, eco::BoxOp>(op);
+                       eco::CustomConstructOp, eco::BoxOp,
+                       eco::PapCreateOp, eco::PapCreateGroupOp,
+                       eco::ListTailOp>(op);
         return true;
     }
 

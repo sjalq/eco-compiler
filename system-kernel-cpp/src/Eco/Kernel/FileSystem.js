@@ -1,6 +1,6 @@
 /*
 import Elm.Kernel.Scheduler exposing (binding, succeed, fail, rawSpawn)
-import Elm.Kernel.Utils exposing (Tuple0, Tuple2)
+import Elm.Kernel.Utils exposing (Tuple0, Tuple2, Tuple3)
 import Elm.Kernel.List exposing (fromArray, toArray)
 import Maybe exposing (Just, Nothing)
 import Eco.Kernel.Stream exposing (createChannelSource, createChannelSink, toBytes, withOrigin)
@@ -64,23 +64,50 @@ function _FileSystem_message(code, errno, syscall, path)
 	return out;
 }
 
-// FErr for a node error, reported with the native syscall and path.
-function _FileSystem_errTask(err, syscall, path)
+// Error `( code, message )` parts for a node error, reported with the native syscall and path.
+function _FileSystem_errParts(err, syscall, path)
 {
 	if (err && typeof err.errno === 'number' && err.errno < 0 && typeof err.code === 'string')
 	{
-		return __Scheduler_fail(__Utils_Tuple2(err.code, _FileSystem_message(err.code, err.errno, syscall, path)));
+		return { code: err.code, message: _FileSystem_message(err.code, err.errno, syscall, path) };
 	}
 	var code = (err && typeof err.code === 'string') ? err.code : 'EIO';
 	var message = (err && err.message) ? err.message : String(err);
-	return __Scheduler_fail(__Utils_Tuple2(code, message));
+	return { code: code, message: message };
+}
+
+// Formatted native message for an errno name raised by this kernel (EISDIR, EINVAL, ENOTDIR, ENOTSUP).
+function _FileSystem_errnoMessage(code, syscall, path)
+{
+	var errno = require('os').constants.errno[code];
+	return _FileSystem_message(code, typeof errno === 'number' ? -errno : 0, syscall, path);
+}
+
+// FErr for a node error, reported with the native syscall and path.
+function _FileSystem_errTask(err, syscall, path)
+{
+	var parts = _FileSystem_errParts(err, syscall, path);
+	return __Scheduler_fail(__Utils_Tuple2(parts.code, parts.message));
 }
 
 // FErr for an errno name raised by this kernel (EISDIR, EINVAL).
 function _FileSystem_errnoTask(code, syscall, path)
 {
-	var errno = require('os').constants.errno[code];
-	return __Scheduler_fail(__Utils_Tuple2(code, _FileSystem_message(code, -errno, syscall, path)));
+	return __Scheduler_fail(__Utils_Tuple2(code, _FileSystem_errnoMessage(code, syscall, path)));
+}
+
+// fs.fsync with EINTR retry. done(err).
+function _FileSystem_fsyncRetry(fd, done)
+{
+	function attempt()
+	{
+		_FileSystem_fs.fsync(fd, function(err)
+		{
+			if (err && err.code === 'EINTR') { attempt(); return; }
+			done(err);
+		});
+	}
+	attempt();
 }
 
 // A P-mode task: `run(ok, fail)` starts the node operation; ok(value) succeeds, and
@@ -279,102 +306,133 @@ var _FileSystem_writeFileWith = F3(function(flags, bytes, path)
 		var createNew = (flags & 1) !== 0;
 		var sync = (flags & 2) !== 0;
 		var buf = _FileSystem_bytesToBuffer(bytes);
-		_FileSystem_fs.open(path, createNew ? 'wx' : 'w', 438, function(openErr, fd)
+		function doOpen()
 		{
-			if (openErr)
+			_FileSystem_fs.open(path, createNew ? 'wx' : 'w', 438, function(openErr, fd)
 			{
-				fail(openErr, 'open', path);
-				return;
-			}
-			function finish(err, sc)
-			{
-				_FileSystem_fs.close(fd, function(closeErr)
+				if (openErr)
 				{
-					if (err) fail(err, sc, path);
-					else if (closeErr) fail(closeErr, 'close', path);
-					else ok(__Utils_Tuple0);
-				});
-			}
-			function afterWrite()
-			{
-				if (!sync)
-				{
-					finish(null, null);
+					if (openErr.code === 'EINTR') { doOpen(); return; }
+					fail(openErr, 'open', path);
 					return;
 				}
-				_FileSystem_fs.fsync(fd, function(syncErr)
+				function finish(err, sc)
 				{
-					finish(syncErr, 'fsync');
-				});
-			}
-			function writeAt(off)
-			{
-				if (off >= buf.length)
-				{
-					afterWrite();
-					return;
+					_FileSystem_fs.close(fd, function(closeErr)
+					{
+						var cErr = (closeErr && closeErr.code !== 'EINTR') ? closeErr : null;
+						var finalErr = err || cErr;
+						var finalSc = err ? sc : 'close';
+						if (finalErr)
+						{
+							if (createNew)
+							{
+								_FileSystem_fs.unlink(path, function() { fail(finalErr, finalSc, path); });
+							}
+							else
+							{
+								fail(finalErr, finalSc, path);
+							}
+						}
+						else
+						{
+							ok(__Utils_Tuple0);
+						}
+					});
 				}
-				_FileSystem_fs.write(fd, buf, off, buf.length - off, null, function(wErr, written)
+				_FileSystem_writeAll(fd, buf, null, function(wErr)
 				{
-					if (wErr) finish(wErr, 'write');
-					else writeAt(off + written);
+					if (wErr)
+					{
+						finish(wErr, 'write');
+						return;
+					}
+					if (!sync)
+					{
+						finish(null, null);
+						return;
+					}
+					_FileSystem_fsyncRetry(fd, function(syncErr)
+					{
+						finish(syncErr, 'fsync');
+					});
 				});
-			}
-			writeAt(0);
-		});
+			});
+		}
+		doOpen();
 	});
 });
 
-// syncDirectories : List String -> Task FErr ()
+// syncDirectories : List String -> Task FErr ( Int, String, String )
 var _FileSystem_syncDirectories = function(paths)
 {
 	return _FileSystem_task(function(ok, fail)
 	{
 		var arr = __List_toArray(paths);
+		if (arr.length === 0)
+		{
+			ok(__Utils_Tuple3(-1, '', ''));
+			return;
+		}
+		if (process.platform === 'win32')
+		{
+			ok(__Utils_Tuple3(0, 'ENOTSUP', _FileSystem_errnoMessage('ENOTSUP', 'eco/system', arr[0])));
+			return;
+		}
+		var openFlags = _FileSystem_fs.constants.O_RDONLY
+			| (_FileSystem_fs.constants.O_DIRECTORY || 0)
+			| (_FileSystem_fs.constants.O_NONBLOCK || 0);
+		function failAt(idx, err, sc, p)
+		{
+			var parts = _FileSystem_errParts(err, sc, p);
+			ok(__Utils_Tuple3(idx, parts.code, parts.message));
+		}
 		function step(idx)
 		{
 			if (idx >= arr.length)
 			{
-				ok(__Utils_Tuple0);
+				ok(__Utils_Tuple3(-1, '', ''));
 				return;
 			}
 			var p = arr[idx];
-			_FileSystem_fs.open(p, _FileSystem_fs.constants.O_RDONLY, function(openErr, fd)
+			function doOpen()
 			{
-				if (openErr)
+				_FileSystem_fs.open(p, openFlags, function(openErr, fd)
 				{
-					fail(openErr, 'open', p);
-					return;
-				}
-				_FileSystem_fs.fstat(fd, function(statErr, s)
-				{
-					if (statErr)
+					if (openErr)
 					{
-						_FileSystem_fs.close(fd, function() { fail(statErr, 'fstat', p); });
+						if (openErr.code === 'EINTR') { doOpen(); return; }
+						failAt(idx, openErr, 'open', p);
 						return;
 					}
-					if (!s.isDirectory())
+					_FileSystem_fs.fstat(fd, function(statErr, s)
 					{
-						_FileSystem_fs.close(fd, function()
+						if (statErr)
 						{
-							var e = new Error('ENOTDIR');
-							e.code = 'ENOTDIR';
-							e.errno = -require('os').constants.errno.ENOTDIR;
-							fail(e, 'fsync', p);
-						});
-						return;
-					}
-					_FileSystem_fs.fsync(fd, function(syncErr)
-					{
-						_FileSystem_fs.close(fd, function(closeErr)
+							_FileSystem_fs.close(fd, function() { failAt(idx, statErr, 'fstat', p); });
+							return;
+						}
+						if (!s.isDirectory())
 						{
-							if (syncErr) fail(syncErr, 'fsync', p);
-							else if (closeErr) fail(closeErr, 'close', p);
-							else step(idx + 1);
+							_FileSystem_fs.close(fd, function()
+							{
+								ok(__Utils_Tuple3(idx, 'ENOTDIR', _FileSystem_errnoMessage('ENOTDIR', 'fsync', p)));
+							});
+							return;
+						}
+						_FileSystem_fsyncRetry(fd, function(syncErr)
+						{
+							_FileSystem_fs.close(fd, function(closeErr)
+							{
+								if (syncErr) failAt(idx, syncErr, 'fsync', p);
+								else if (closeErr && closeErr.code !== 'EINTR') failAt(idx, closeErr, 'close', p);
+								else step(idx + 1);
+							});
 						});
 					});
 				});
-			});
+			}
+			doOpen();
 		}
 		step(0);
 	});

@@ -270,30 +270,113 @@ isMoreConcrete from to =
             recordWidened from to
 
 
+{-| Best-effort lookup of an expression's concrete `MonoType` from `varEnv`
+alone, without specializing subexpressions or enqueueing specs. Used to recover
+row-extension fields for a `valueMulti` binding before specializing its `let`
+body (`MONO_007`).
+-}
+inferExprMono : VarEnv -> TOpt.Expr MVarId -> Maybe Mono.MonoType
+inferExprMono varEnv expr =
+    case expr of
+        TOpt.VarLocal v _ ->
+            State.lookupVar v varEnv
+
+        TOpt.TrackedVarLocal _ v _ ->
+            State.lookupVar v varEnv
+
+        TOpt.Update _ rec _ _ ->
+            inferExprMono varEnv rec
+
+        TOpt.Access rec _ field _ ->
+            case inferExprMono varEnv rec of
+                Just (Mono.MRecord fields) ->
+                    Maybe.map Hash.value (Dict.get field fields)
+
+                _ ->
+                    Nothing
+
+        _ ->
+            Nothing
+
+
+{-| Widens any narrowed extensible record in `hint` using the full record types
+already known in `varEnv` for `expr`. Keeps `hint`'s own field types (including
+open numeric or polymorphic variables) while recovering omitted row-extension
+fields.
+-}
+inferExprRecordShape : VarEnv -> Mono.MonoType -> TOpt.Expr MVarId -> Mono.MonoType
+inferExprRecordShape varEnv hint expr =
+    case inferExprMono varEnv expr of
+        Just actual ->
+            if Mono.hasNarrowedRecord hint actual then
+                Mono.widenRecords hint actual
+
+            else
+                hint
+
+        Nothing ->
+            case ( expr, hint ) of
+                ( TOpt.Tuple _ a b Nothing _, Mono.MTuple (Mono.T2 ha hb) ) ->
+                    Mono.mTuple
+                        (Mono.T2
+                            (inferExprRecordShape varEnv (Hash.value ha) a)
+                            (inferExprRecordShape varEnv (Hash.value hb) b)
+                        )
+
+                ( TOpt.Tuple _ a b (Just c) _, Mono.MTuple (Mono.T3 ha hb hc) ) ->
+                    Mono.mTuple
+                        (Mono.T3
+                            (inferExprRecordShape varEnv (Hash.value ha) a)
+                            (inferExprRecordShape varEnv (Hash.value hb) b)
+                            (inferExprRecordShape varEnv (Hash.value hc) c)
+                        )
+
+                ( TOpt.Record fieldExprs _, Mono.MRecord hintFields ) ->
+                    Mono.mRecord
+                        (Dict.map
+                            (\k hft ->
+                                case Dict.get k fieldExprs of
+                                    Just fe ->
+                                        inferExprRecordShape varEnv (Hash.value hft) fe
+
+                                    Nothing ->
+                                        Hash.value hft
+                            )
+                            hintFields
+                        )
+
+                ( TOpt.TrackedRecord _ fieldExprs _, Mono.MRecord hintFields ) ->
+                    let
+                        byName =
+                            Data.Map.foldl (\locK fe acc -> Dict.insert (A.toValue locK) fe acc) Dict.empty fieldExprs
+                    in
+                    Mono.mRecord
+                        (Dict.map
+                            (\k hft ->
+                                case Dict.get k byName of
+                                    Just fe ->
+                                        inferExprRecordShape varEnv (Hash.value hft) fe
+
+                                    Nothing ->
+                                        Hash.value hft
+                            )
+                            hintFields
+                        )
+
+                ( TOpt.List _ (first :: _) _, Mono.MList he ) ->
+                    Mono.mList (inferExprRecordShape varEnv (Hash.value he) first)
+
+                _ ->
+                    hint
+
+
 {-| Returns whether `to` has a record with strictly more fields than the
-record at the same position in `from`, including all of `from`'s field names.
-Function and tuple types are compared position by position when their arities
-match; any one position widening is enough.
+record at the same position in `from`, including all of `from`'s field names,
+at top level or nested inside compound types.
 -}
 recordWidened : Mono.MonoType -> Mono.MonoType -> Bool
 recordWidened from to =
-    case ( from, to ) of
-        ( Mono.MRecord _, Mono.MRecord _ ) ->
-            Mono.recordKeySubset from to
-
-        ( Mono.MFunction _ fromArgs fromRet, Mono.MFunction _ toArgs toRet ) ->
-            (List.length fromArgs == List.length toArgs)
-                && (List.any identity (List.map2 (\x y -> recordWidened (Hash.value x) (Hash.value y)) fromArgs toArgs)
-                        || recordWidened (Hash.value fromRet) (Hash.value toRet)
-                   )
-
-        ( Mono.MTuple fromElems, Mono.MTuple toElems ) ->
-            Mono.tupleArity fromElems
-                == Mono.tupleArity toElems
-                && List.any identity (List.map2 (\x y -> recordWidened (Hash.value x) (Hash.value y)) (Mono.tupleToList fromElems) (Mono.tupleToList toElems))
-
-        _ ->
-            False
+    Mono.hasNarrowedRecord from to
 
 
 {-| Returns the `SpecId` of `global` at `rawMonoType`, creating the registry
@@ -615,37 +698,47 @@ recordNumberInstanceAgainstShape name resolvedShape subst state =
     case findValueMultiEntry name state.ctx.valueMulti of
         Just ( _, defCanType ) ->
             let
-                ( enrichedSubst, mvarEnv1 ) =
+                ( enrichedSubst0, mvarEnv1 ) =
                     TypeSubst.unifyExtend state.ctx.mvarEnv defCanType resolvedShape subst
 
                 stateE0 =
                     setMVarEnv mvarEnv1 state
 
                 ( demanded, stateE ) =
-                    applySubstFV stateE0 enrichedSubst defCanType
+                    applySubstFV stateE0 enrichedSubst0 defCanType
 
-                -- A demand for one numeric field can leave the row open.
-                -- Keep that field's numeric type and the eager copy's other
-                -- fields, so both copies agree on where to read it.
-                instMonoType =
-                    case demanded of
-                        Mono.MRecord _ ->
-                            case State.lookupVar name stateE.ctx.varEnv of
-                                Just eager ->
-                                    if Mono.recordKeySubset demanded eager then
-                                        Mono.unionRecordTypes demanded eager
+                -- A demand for one numeric field (or a nested record inside a
+                -- tuple, custom type, list or outer record) can leave a row
+                -- open. Keep the demanded numeric types and the eager copy's
+                -- omitted fields so definition and uses agree on record layout.
+                ( instMonoType, wasWidened ) =
+                    case State.lookupVar name stateE.ctx.varEnv of
+                        Just eager ->
+                            if Mono.hasNarrowedRecord demanded eager then
+                                ( Mono.widenRecords demanded eager, True )
 
-                                    else
-                                        demanded
+                            else
+                                ( demanded, False )
 
-                                Nothing ->
-                                    demanded
+                        Nothing ->
+                            ( demanded, False )
 
-                        _ ->
-                            demanded
+                -- Re-unify with the widened instance type so `enrichedSubst`
+                -- binds record extension variables to the full row rather than
+                -- an empty record left by partial-record unification.
+                ( enrichedSubst, stateW ) =
+                    if not wasWidened then
+                        ( enrichedSubst0, stateE )
+
+                    else
+                        let
+                            ( widenedSubst, mvarEnv2 ) =
+                                TypeSubst.unifyExtend stateE.ctx.mvarEnv defCanType instMonoType enrichedSubst0
+                        in
+                        ( widenedSubst, setMVarEnv mvarEnv2 stateE )
 
                 ( freshName, state1 ) =
-                    getOrCreateValueInstance name instMonoType enrichedSubst stateE
+                    getOrCreateValueInstance name instMonoType enrichedSubst stateW
             in
             Just ( freshName, instMonoType, state1 )
 
@@ -2333,21 +2426,34 @@ specializeGeneralDestruct destructor body meta subst state =
         (Mono.MonoDestructor destructorName _ destructorType) =
             monoDestructor
 
+        ( substitutedDestr, stateSub ) =
+            applySubstFV stateForDestruct effectiveSubst destructorMeta.tipe
+
+        ( bodySubst, bodyMVarEnv ) =
+            if Mono.hasNarrowedRecord substitutedDestr destructorType then
+                TypeSubst.unifyExtend stateSub.ctx.mvarEnv destructorMeta.tipe destructorType effectiveSubst
+
+            else
+                ( effectiveSubst, stateSub.ctx.mvarEnv )
+
         stateWithVar =
-            { stateForDestruct
+            { stateSub
                 | ctx =
                     let
                         cd =
-                            stateForDestruct.ctx
+                            stateSub.ctx
                     in
-                    { cd | varEnv = State.insertVar destructorName destructorType cd.varEnv }
+                    { cd
+                        | varEnv = State.insertVar destructorName destructorType cd.varEnv
+                        , mvarEnv = bodyMVarEnv
+                    }
             }
 
         ( monoBody, stateAfter ) =
-            specializeExpr body effectiveSubst stateWithVar
+            specializeExpr body bodySubst stateWithVar
 
         monoType =
-            if Mono.containsAnyMVar monoType0 then
+            if Mono.containsAnyMVar monoType0 || Mono.hasNarrowedRecord monoType0 (Mono.typeOf monoBody) then
                 Mono.typeOf monoBody
 
             else
@@ -2430,7 +2536,7 @@ finishEagerLet state body probeBody defName defCanType monoType0 subst monoDef s
     in
     ( Mono.MonoLet monoDef
         monoBody2
-        (if Mono.containsAnyMVar monoType0 then
+        (if Mono.containsAnyMVar monoType0 || Mono.hasNarrowedRecord monoType0 (Mono.typeOf monoBody2) then
             Mono.typeOf monoBody2
 
          else
@@ -3293,8 +3399,30 @@ specializeExpr expr subst state =
 
                             -- A destructuring let is a let followed by destructs whose root
                             -- is defName, and they look the root up in the environment.
-                            ( prelimDefMonoType, stateI ) =
+                            -- When `def` carries an extensible record whose row variable
+                            -- is unbound in `subst`, recover the omitted fields from
+                            -- `varEnv` so uses in the body see the full record layout.
+                            ( prelimDefMonoType0, stateI0 ) =
                                 applySubstFV stateL subst defCanType
+
+                            prelimDefMonoType =
+                                case def of
+                                    TOpt.Def _ _ defExpr _ ->
+                                        inferExprRecordShape stateI0.ctx.varEnv prelimDefMonoType0 defExpr
+
+                                    _ ->
+                                        prelimDefMonoType0
+
+                            ( substForBody, stateI ) =
+                                if Mono.hasNarrowedRecord prelimDefMonoType0 prelimDefMonoType then
+                                    let
+                                        ( ws, we ) =
+                                            TypeSubst.unifyExtend stateI0.ctx.mvarEnv defCanType prelimDefMonoType subst
+                                    in
+                                    ( ws, setMVarEnv we stateI0 )
+
+                                else
+                                    ( subst, stateI0 )
 
                             stateForBody =
                                 { stateI
@@ -3310,7 +3438,7 @@ specializeExpr expr subst state =
                                 }
 
                             ( monoBody, stateAfterBody ) =
-                                specializeExpr body subst stateForBody
+                                specializeExpr body substForBody stateForBody
                         in
                         case stateAfterBody.ctx.valueMulti of
                             topEntry :: restOfStack ->
@@ -3526,7 +3654,7 @@ specializeExpr expr subst state =
                                 in
                                 ( Mono.MonoLet eagerDef
                                     bodyWithFloats
-                                    (if Mono.containsAnyMVar monoType0 then
+                                    (if Mono.containsAnyMVar monoType0 || Mono.hasNarrowedRecord monoType0 (Mono.typeOf bodyWithFloats) then
                                         Mono.typeOf bodyWithFloats
 
                                      else
@@ -3678,17 +3806,40 @@ specializeExpr expr subst state =
                             partialRecordMono =
                                 Mono.mRecord (Dict.singleton fieldName monoType)
 
-                            ( enrichedSubst, enrichedEnv ) =
+                            ( enrichedSubst0, enrichedEnv ) =
                                 TypeSubst.unifyExtend stateA.ctx.mvarEnv recordCanType partialRecordMono subst
 
                             stateE0 =
                                 setMVarEnv enrichedEnv stateA
 
-                            ( recordMonoType, stateE ) =
-                                applySubstFV stateE0 enrichedSubst recordCanType
+                            ( recordMonoType0, stateE ) =
+                                applySubstFV stateE0 enrichedSubst0 recordCanType
+
+                            ( recordMonoType, wasWidened ) =
+                                case State.lookupVar varName stateE.ctx.varEnv of
+                                    Just eager ->
+                                        if Mono.hasNarrowedRecord recordMonoType0 eager then
+                                            ( Mono.widenRecords recordMonoType0 eager, True )
+
+                                        else
+                                            ( recordMonoType0, False )
+
+                                    Nothing ->
+                                        ( recordMonoType0, False )
+
+                            ( enrichedSubst, stateW ) =
+                                if not wasWidened then
+                                    ( enrichedSubst0, stateE )
+
+                                else
+                                    let
+                                        ( widenedSubst, mvarEnv2 ) =
+                                            TypeSubst.unifyExtend stateE.ctx.mvarEnv recordCanType recordMonoType enrichedSubst0
+                                    in
+                                    ( widenedSubst, setMVarEnv mvarEnv2 stateE )
 
                             ( freshName, state1 ) =
-                                getOrCreateValueInstance varName recordMonoType enrichedSubst stateE
+                                getOrCreateValueInstance varName recordMonoType enrichedSubst stateW
                         in
                         ( Mono.MonoRecordAccess (Mono.MonoVarLocal freshName recordMonoType) fieldName monoType, state1 )
 
@@ -4515,7 +4666,7 @@ specializeDestructor intern (TOpt.Destructor name path meta) subst mvarEnv varEn
             Mono.getMonoPathType monoPath
 
         monoType =
-            if Mono.recordKeySubset substituted projected then
+            if Mono.hasNarrowedRecord substituted projected then
                 projected
 
             else

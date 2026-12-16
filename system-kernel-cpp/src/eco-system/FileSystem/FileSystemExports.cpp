@@ -154,7 +154,7 @@ uint64_t Eco_Kernel_FileSystem_makeTempDirectory(uint64_t prefix) {
     )
 }
 
-/// Returns the Task binding for the kernel `syncDirectories`, of Elm type `List String -> Task FErr ()`.
+/// Returns the Task binding for the kernel `syncDirectories`, of Elm type `List String -> Task FErr ( Int, String, String )`.
 uint64_t Eco_Kernel_FileSystem_syncDirectories(uint64_t paths) {
     ECO_KERNEL_GUARD(
         HPointer payload = packFsArgs(paths, 0);

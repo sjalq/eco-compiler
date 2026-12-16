@@ -17,7 +17,7 @@ module Compiler.IR.Mono exposing
     , LayoutSet, layoutSetEmpty, layoutSetInsert, layoutSetMember, layoutSetFromList, layoutSetUnion, layoutSetSize
     , hashChild, mCustom, mFunction
     , mList, mRecord, mTuple, monoTypeToDebugString, nodeType, overlayAnnotations
-    , recordKeySubset, unionRecordTypes
+    , hasNarrowedRecord, recordKeySubset, unionRecordTypes, widenRecords
     , recoverStoredSets, resolveNumberType, resultTypeOf, shallowLayoutKey, singletonHeadMember
     , specKeyMapEmpty, specKeyMapGet, specKeyMapInsert, specKeyMapIsEmpty, specKeyMapToList, specKeyType
     , specMapEmpty, specMapFoldl
@@ -109,7 +109,7 @@ made.
 @docs LayoutSet, layoutSetEmpty, layoutSetInsert, layoutSetMember, layoutSetFromList, layoutSetUnion, layoutSetSize
 @docs hashChild, mCustom, mFunction
 @docs mList, mRecord, mTuple, monoTypeToDebugString, nodeType, overlayAnnotations
-@docs recordKeySubset, unionRecordTypes
+@docs hasNarrowedRecord, recordKeySubset, unionRecordTypes, widenRecords
 @docs recoverStoredSets, resolveNumberType, resultTypeOf, shallowLayoutKey, singletonHeadMember
 @docs specKeyMapEmpty, specKeyMapGet, specKeyMapInsert, specKeyMapIsEmpty, specKeyMapToList, specKeyType
 @docs specMapEmpty, specMapFoldl
@@ -496,15 +496,162 @@ recordKeySubset narrow full =
             False
 
 
-{-| Adds missing fields from `source` to `result`. A field in both keeps
-its result type, which can be more specific after an update or a numeric
-specialization. Returns `result` if either type is not a record.
+{-| Tells whether `narrow` contains any record (at top level or nested inside
+records, tuples, lists, custom types or functions of matching shape) whose
+field set is a strict subset of the corresponding record in `full`. Equal-key
+outer records recurse into their fields; every record on a matching path must
+have all of `narrow`'s keys present in `full`.
+-}
+hasNarrowedRecord : MonoType -> MonoType -> Bool
+hasNarrowedRecord narrow full =
+    case ( narrow, full ) of
+        ( MRecord nf, MRecord ff ) ->
+            if Dict.size nf <= Dict.size ff then
+                let
+                    ( allIn, anyNarrow ) =
+                        Dict.foldl
+                            (\k nt ( ok, found ) ->
+                                case Dict.get k ff of
+                                    Just ft ->
+                                        ( ok, found || hasNarrowedRecord (Hash.value nt) (Hash.value ft) )
+
+                                    Nothing ->
+                                        ( False, found )
+                            )
+                            ( True, Dict.size nf < Dict.size ff )
+                            nf
+                in
+                allIn && anyNarrow
+
+            else
+                False
+
+        ( MTuple (T2 a1 b1), MTuple (T2 a2 b2) ) ->
+            hasNarrowedRecord (Hash.value a1) (Hash.value a2)
+                || hasNarrowedRecord (Hash.value b1) (Hash.value b2)
+
+        ( MTuple (T3 a1 b1 c1), MTuple (T3 a2 b2 c2) ) ->
+            hasNarrowedRecord (Hash.value a1) (Hash.value a2)
+                || hasNarrowedRecord (Hash.value b1) (Hash.value b2)
+                || hasNarrowedRecord (Hash.value c1) (Hash.value c2)
+
+        ( MList e1, MList e2 ) ->
+            hasNarrowedRecord (Hash.value e1) (Hash.value e2)
+
+        ( MCustom h1 n1 args1, MCustom h2 n2 args2 ) ->
+            h1 == h2 && n1 == n2 && anyPair hasNarrowedRecord args1 args2
+
+        ( MFunction _ args1 ret1, MFunction _ args2 ret2 ) ->
+            (List.length args1 == List.length args2)
+                && (anyPair hasNarrowedRecord args1 args2
+                        || hasNarrowedRecord (Hash.value ret1) (Hash.value ret2)
+                   )
+
+        _ ->
+            False
+
+
+anyPair : (MonoType -> MonoType -> Bool) -> List (Hashed MonoType) -> List (Hashed MonoType) -> Bool
+anyPair pred xs ys =
+    case ( xs, ys ) of
+        ( [], [] ) ->
+            False
+
+        ( x :: restX, y :: restY ) ->
+            if pred (Hash.value x) (Hash.value y) then
+                List.length restX == List.length restY
+
+            else
+                anyPair pred restX restY
+
+        _ ->
+            False
+
+
+{-| Recursively widens any record in `result` with missing fields from the
+corresponding record in `source` across records, tuples, lists, custom types
+and functions of matching shape. A field present in both keeps `result`'s
+type (recursively widened), preserving a more specific numeric or updated
+field type while recovering omitted row-extension fields.
+-}
+widenRecords : MonoType -> MonoType -> MonoType
+widenRecords result source =
+    case ( result, source ) of
+        ( MRecord rf, MRecord sf ) ->
+            if Dict.foldl (\k _ ok -> ok && Dict.member k sf) True rf then
+                let
+                    merged =
+                        Dict.merge
+                            (\k rv acc -> Dict.insert k rv acc)
+                            (\k rv sv acc -> Dict.insert k (hashChild (widenRecords (Hash.value rv) (Hash.value sv))) acc)
+                            (\k sv acc -> Dict.insert k sv acc)
+                            rf
+                            sf
+                            Dict.empty
+                in
+                Hash.value (Hash.hashed (MRecord merged))
+
+            else
+                result
+
+        ( MTuple (T2 a1 b1), MTuple (T2 a2 b2) ) ->
+            mTuple
+                (T2
+                    (widenRecords (Hash.value a1) (Hash.value a2))
+                    (widenRecords (Hash.value b1) (Hash.value b2))
+                )
+
+        ( MTuple (T3 a1 b1 c1), MTuple (T3 a2 b2 c2) ) ->
+            mTuple
+                (T3
+                    (widenRecords (Hash.value a1) (Hash.value a2))
+                    (widenRecords (Hash.value b1) (Hash.value b2))
+                    (widenRecords (Hash.value c1) (Hash.value c2))
+                )
+
+        ( MList e1, MList e2 ) ->
+            mList (widenRecords (Hash.value e1) (Hash.value e2))
+
+        ( MCustom h1 n1 args1, MCustom h2 n2 args2 ) ->
+            if h1 == h2 && n1 == n2 && List.length args1 == List.length args2 then
+                mCustom h1 n1 (List.map2 (\a b -> widenRecords (Hash.value a) (Hash.value b)) args1 args2)
+
+            else
+                result
+
+        ( MFunction anno args1 ret1, MFunction _ args2 ret2 ) ->
+            if List.length args1 == List.length args2 then
+                mFunction anno
+                    (List.map2 (\a b -> widenRecords (Hash.value a) (Hash.value b)) args1 args2)
+                    (widenRecords (Hash.value ret1) (Hash.value ret2))
+
+            else
+                result
+
+        _ ->
+            result
+
+
+{-| Adds missing fields from `source` to `result`, recursively widening shared
+fields that contain narrowed records. A field in both keeps its result type,
+which can be more specific after an update or a numeric specialization. Returns
+`result` if either type is not a record.
 -}
 unionRecordTypes : MonoType -> MonoType -> MonoType
 unionRecordTypes result source =
     case ( result, source ) of
         ( MRecord resultFields, MRecord sourceFields ) ->
-            Hash.value (Hash.hashed (MRecord (Dict.union resultFields sourceFields)))
+            let
+                merged =
+                    Dict.merge
+                        (\k rv acc -> Dict.insert k rv acc)
+                        (\k rv sv acc -> Dict.insert k (hashChild (widenRecords (Hash.value rv) (Hash.value sv))) acc)
+                        (\k sv acc -> Dict.insert k sv acc)
+                        resultFields
+                        sourceFields
+                        Dict.empty
+            in
+            Hash.value (Hash.hashed (MRecord merged))
 
         _ ->
             result

@@ -1301,13 +1301,19 @@ void internalizeAndDCE(Module &m, ArrayRef<std::string> keep) {
 // A resolution stays valid until the next possible GC. At this point
 // some markers still await expansion, notably __eco_alloc_inline, whose
 // declaration is gc-leaf but whose slow arm can collect. Capacity hoisting
-// has not run, so we cannot assume that any of those arms will disappear.
+// has not run, so we cannot assume that any of those arms will disappear;
+// likewise an eco-cap-covered callee is already stamped gc-leaf by the MLIR
+// plan, but capacity hoisting inserts a conditional eco_ensure_nursery_slow
+// before calls to it in uncovered callers (and keeps its checked allocs if
+// hoisting is off).
 static bool resolutionMayChange(const CallBase &cb) {
     const Function *f = cb.getCalledFunction();
     if (!f)
         return !cb.isInlineAsm();
     if (f->isDeclaration() && markers::isMarkerName(f->getName()))
         return markers::finalView(f->getName()) != markers::Final::Leaf;
+    if (f->hasFnAttribute(caphoist::kAttrCovered))
+        return true;
     return !(f->isIntrinsic() || f->hasFnAttribute("gc-leaf-function"));
 }
 

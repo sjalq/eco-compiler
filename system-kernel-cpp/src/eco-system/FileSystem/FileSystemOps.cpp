@@ -387,7 +387,8 @@ FsRes opWriteFile(const FsArgs& a) {
 }
 
 // Writes `s2` to `s1` in one worker step with options packed in `i0`: bit 0 createNew (O_EXCL), bit 1 sync
-// (fsync before closing). Always attempts close; the first failure wins.
+// (fsync before closing). Always attempts close; when `createNew` succeeded in creating the file and a later
+// step fails, best-effort unlinks the newly created file before returning the first failure.
 FsRes opWriteFileWith(const FsArgs& a) {
     const bool createNew = (a.i0 & 1) != 0;
     const bool sync = (a.i0 & 2) != 0;
@@ -406,8 +407,11 @@ FsRes opWriteFileWith(const FsArgs& a) {
         }
     }
     int closeErr = closeKeep(fd, 0);
-    if (e != 0) return FsRes::fail(e, sc, a.s1);
-    if (closeErr != 0) return FsRes::fail(closeErr, "close", a.s1);
+    if (e != 0 || closeErr != 0) {
+        if (createNew) (void)::unlink(a.s1.c_str());
+        if (e != 0) return FsRes::fail(e, sc, a.s1);
+        return FsRes::fail(closeErr, "close", a.s1);
+    }
     return FsRes{};
 }
 
@@ -505,30 +509,46 @@ FsRes opMakeTempDirectory(const FsArgs& a) {
 }
 
 // Flushes each directory in `a.paths` to permanent storage. Fails with ENOTDIR when a path is not a
-// directory. On macOS, applies F_BARRIERFSYNC (falling back to fsync only on ENOTSUP/EINVAL) to intermediate
-// directories and strict F_FULLFSYNC to the final directory of every distinct device represented in `a.paths`,
-// with no silent fallback to fsync when F_FULLFSYNC fails. On other POSIX platforms, fsyncs each directory.
+// directory, storing the failing index in `FsRes::n`. Opens with O_DIRECTORY | O_NONBLOCK so FIFOs do not
+// block and unreadable non-directories report ENOTDIR rather than EACCES. On macOS, applies F_BARRIERFSYNC
+// (falling back to fsync only on ENOTSUP/EINVAL) to intermediate directories and strict F_FULLFSYNC to the
+// final directory of every distinct device represented in `a.paths`, with no silent fallback to fsync when
+// F_FULLFSYNC fails. On other POSIX platforms, fsyncs each directory.
 FsRes opSyncDirectories(const FsArgs& a) {
     const size_t n = a.paths.size();
     if (n == 0) return FsRes{};
+    auto failAt = [](size_t idx, int e, const char* sc, const std::string& p) {
+        FsRes r = FsRes::fail(e, sc, p);
+        r.n = static_cast<int64_t>(idx);
+        return r;
+    };
+    int openFlags = O_RDONLY | O_CLOEXEC | O_NONBLOCK;
+#if defined(O_DIRECTORY)
+    openFlags |= O_DIRECTORY;
+#endif
 #if defined(__APPLE__)
-    std::vector<std::pair<dev_t, std::string>> lastByDev;
+    struct DevEntry {
+        dev_t dev;
+        size_t idx;
+        std::string path;
+    };
+    std::vector<DevEntry> lastByDev;
     dev_t finalDev = 0;
 #endif
     for (size_t i = 0; i < n; ++i) {
         const std::string& p = a.paths[i];
         int fd;
-        do { fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC); } while (fd < 0 && errno == EINTR);
-        if (fd < 0) return FsRes::fail(errno, "open", p);
+        do { fd = ::open(p.c_str(), openFlags); } while (fd < 0 && errno == EINTR);
+        if (fd < 0) return failAt(i, errno, "open", p);
         struct stat sb;
         if (::fstat(fd, &sb) != 0) {
             int e = errno;
             ::close(fd);
-            return FsRes::fail(e, "fstat", p);
+            return failAt(i, e, "fstat", p);
         }
         if (!S_ISDIR(sb.st_mode)) {
             ::close(fd);
-            return FsRes::fail(ENOTDIR, "fsync", p);
+            return failAt(i, ENOTDIR, "fsync", p);
         }
         int e = 0;
 #if defined(__APPLE__)
@@ -541,13 +561,14 @@ FsRes opSyncDirectories(const FsArgs& a) {
         } else {
             bool found = false;
             for (auto& entry : lastByDev) {
-                if (entry.first == sb.st_dev) {
-                    entry.second = p;
+                if (entry.dev == sb.st_dev) {
+                    entry.idx = i;
+                    entry.path = p;
                     found = true;
                     break;
                 }
             }
-            if (!found) lastByDev.emplace_back(sb.st_dev, p);
+            if (!found) lastByDev.push_back(DevEntry{sb.st_dev, i, p});
             int rc = -1;
 #if defined(F_BARRIERFSYNC)
             do { rc = ::fcntl(fd, F_BARRIERFSYNC); } while (rc != 0 && errno == EINTR);
@@ -565,35 +586,35 @@ FsRes opSyncDirectories(const FsArgs& a) {
         if (rc != 0) e = errno;
 #endif
         int closeErr = closeKeep(fd, 0);
-        if (e != 0) return FsRes::fail(e, "fsync", p);
-        if (closeErr != 0) return FsRes::fail(closeErr, "close", p);
+        if (e != 0) return failAt(i, e, "fsync", p);
+        if (closeErr != 0) return failAt(i, closeErr, "close", p);
     }
 #if defined(__APPLE__)
     // If directories spanned multiple devices, ensure every device other than finalDev also gets a full
     // drive-cache barrier via F_FULLFSYNC.
     for (const auto& entry : lastByDev) {
-        if (entry.first == finalDev) continue;
-        const std::string& p = entry.second;
+        if (entry.dev == finalDev) continue;
+        const std::string& p = entry.path;
         int fd;
-        do { fd = ::open(p.c_str(), O_RDONLY | O_CLOEXEC); } while (fd < 0 && errno == EINTR);
-        if (fd < 0) return FsRes::fail(errno, "open", p);
+        do { fd = ::open(p.c_str(), openFlags); } while (fd < 0 && errno == EINTR);
+        if (fd < 0) return failAt(entry.idx, errno, "open", p);
         struct stat sb;
         if (::fstat(fd, &sb) != 0) {
             int e = errno;
             ::close(fd);
-            return FsRes::fail(e, "fstat", p);
+            return failAt(entry.idx, e, "fstat", p);
         }
         if (!S_ISDIR(sb.st_mode)) {
             ::close(fd);
-            return FsRes::fail(ENOTDIR, "fsync", p);
+            return failAt(entry.idx, ENOTDIR, "fsync", p);
         }
         int e = 0;
         int rc;
         do { rc = ::fcntl(fd, F_FULLFSYNC); } while (rc != 0 && errno == EINTR);
         if (rc != 0) e = errno;
         int closeErr = closeKeep(fd, 0);
-        if (e != 0) return FsRes::fail(e, "fsync", p);
-        if (closeErr != 0) return FsRes::fail(closeErr, "close", p);
+        if (e != 0) return failAt(entry.idx, e, "fsync", p);
+        if (closeErr != 0) return failAt(entry.idx, closeErr, "close", p);
     }
 #endif
     return FsRes{};

@@ -552,10 +552,23 @@ unifyHelp env canType monoType subst =
             case maybeExtension of
                 Just extMvarId ->
                     let
-                        remainingFields =
-                            Dict.diff monoFields fields
+                        remRecord =
+                            Mono.mRecord (Dict.map (\_ t -> Hash.value t) (Dict.diff monoFields fields))
                     in
-                    insertBinding env1 extMvarId (Mono.mRecord (Dict.map (\_ t -> Hash.value t) remainingFields)) substWithFields
+                    case Dict.get (Id.toComparable extMvarId) substWithFields of
+                        Just existingExt ->
+                            if Mono.hasNarrowedRecord remRecord existingExt then
+                                let
+                                    ( substWithTransitives, env2 ) =
+                                        unifyMonoMono env1 existingExt remRecord substWithFields
+                                in
+                                insertBinding env2 extMvarId (Mono.widenRecords remRecord existingExt) substWithTransitives
+
+                            else
+                                insertBinding env1 extMvarId remRecord substWithFields
+
+                        Nothing ->
+                            insertBinding env1 extMvarId remRecord substWithFields
 
                 Nothing ->
                     ( substWithFields, env1 )

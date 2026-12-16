@@ -590,7 +590,7 @@ rows =
         -- allocated unboxed JsArray Float without retaining the Bytes input.
       , { auditedPure
             | params = [ PBorrowed, PBorrowed, PBorrowed, PBorrowed ]
-            , gcAlloc = GcFixed 1
+            , gcAlloc = GcUnbounded
             , evidence = "system-kernel-cpp/src/eco-system/FNV/FlatArrayBytesExports.cpp:Eco_Kernel_FNV_decodeFloat64Array"
         }
       )
@@ -599,7 +599,7 @@ rows =
         -- allocated ByteBuffer without retaining the JsArray input.
       , { auditedPure
             | params = [ PBorrowed, PBorrowed ]
-            , gcAlloc = GcFixed 1
+            , gcAlloc = GcUnbounded
             , evidence = "system-kernel-cpp/src/eco-system/FNV/FlatArrayBytesExports.cpp:Eco_Kernel_FNV_encodeFloat64Array"
         }
       )

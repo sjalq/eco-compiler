@@ -230,6 +230,24 @@ HPointer fsCompleteOpen(PoolResult& pr) {
     return fsComplete(pr);
 }
 
+/// Returns the Task for a finished `syncDirectories`: succeeds with `( -1, "", "" )` on success, or with
+/// `( failIdx, code, message )` when syncing path `failIdx` failed so Elm maps the exact input `Path` without
+/// parsing the message string.
+HPointer fsCompleteSyncDirs(PoolResult& pr) {
+    FsRes& r = pr.as<FsRes>();
+    if (r.err == 0 && r.code.empty()) {
+        HPointer empty = alloc::emptyString();
+        return succeed(alloc::tuple3(alloc::unboxedInt(-1), alloc::boxed(empty), alloc::boxed(empty), 0x1));
+    }
+    std::string codeStr = !r.code.empty() ? r.code : std::string(errnoName(r.err));
+    std::string msgStr = !r.code.empty() ? r.message : nodeMessage(codeStr.c_str(), r.err, r.syscall, r.path);
+    HPointer codeHP = alloc::emptyString(), msgHP = alloc::emptyString();
+    Elm::StackRootGuard g(&codeHP, &msgHP);
+    codeHP = alloc::allocStringFromUTF8(codeStr);
+    msgHP = alloc::allocStringFromUTF8(msgStr);
+    return succeed(alloc::tuple3(alloc::unboxedInt(r.n), alloc::boxed(codeHP), alloc::boxed(msgHP), 0x1));
+}
+
 /// Returns `prefix` placed in directory `tmp`, joined with a '/' unless `tmp` already ends in one.
 std::string joinTmp(const std::string& tmp, const std::string& prefix) {
     if (!tmp.empty() && tmp.back() == '/') return tmp + prefix;
@@ -294,7 +312,9 @@ HPointer fsPoolSubmit(FsOp op, FsKind kind, HPointer captured, HPointer resume) 
             auto& s = Scheduler::instance();
             token = s.parkResume(resume, HoldKind::Task, "FileSystem.op");
             counted = true;
-            CompleteFn complete = kind == FsKind::Open ? &fsCompleteOpen : &fsComplete;
+            CompleteFn complete = kind == FsKind::Open ? &fsCompleteOpen
+                                : kind == FsKind::PathList ? &fsCompleteSyncDirs
+                                : &fsComplete;
             std::function<PoolResult()> work;
             if (isClose) {
                 // The close waits for the operations started before it, so none can reach the fd once it is

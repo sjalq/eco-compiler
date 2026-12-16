@@ -4454,7 +4454,7 @@ refineAccessType overlay classified recordType fieldName =
                     if Mono.containsAnyMVar classified then
                         fieldType
 
-                    else if Mono.recordKeySubset classified fieldType then
+                    else if Mono.hasNarrowedRecord classified fieldType then
                         fieldType
 
                     else if overlay && Mono.eqLayout classified fieldType then
@@ -4642,7 +4642,7 @@ translateLet def body letCanType sTop =
 
                                                 useBodyType =
                                                     Mono.containsAnyMVar defMonoType0
-                                                        || Mono.recordKeySubset defMonoType0 bodyType
+                                                        || Mono.hasNarrowedRecord defMonoType0 bodyType
                                                         || (not (monoTypeMentionsEco bodyType) && numericLeafOnlyDiff defMonoType0 bodyType)
 
                                                 letOverlay =
@@ -4756,6 +4756,7 @@ translateTailDefSingle name typedArgs tailBody defCanType entry monoBody letCanT
                                 letType =
                                     if
                                         Mono.containsAnyMVar letType0
+                                            || Mono.hasNarrowedRecord letType0 (Mono.typeOf monoBody)
                                             || (not (monoTypeMentionsEco (Mono.typeOf monoBody)) && numericLeafOnlyDiff letType0 (Mono.typeOf monoBody))
                                     then
                                         Mono.typeOf monoBody
@@ -4794,6 +4795,7 @@ translateTailDefInstances name typedArgs tailBody defCanType instances monoBody 
                         letType =
                             if
                                 Mono.containsAnyMVar letType0
+                                    || Mono.hasNarrowedRecord letType0 (Mono.typeOf monoBody)
                                     || (not (monoTypeMentionsEco (Mono.typeOf monoBody)) && numericLeafOnlyDiff letType0 (Mono.typeOf monoBody))
                             then
                                 Mono.typeOf monoBody
@@ -4912,6 +4914,7 @@ finishLet monoDef body letCanType s0 =
                         letType =
                             if
                                 Mono.containsAnyMVar letType0
+                                    || Mono.hasNarrowedRecord letType0 (Mono.typeOf monoBody)
                                     || (not (monoTypeMentionsEco (Mono.typeOf monoBody)) && numericLeafOnlyDiff letType0 (Mono.typeOf monoBody))
                             then
                                 Mono.typeOf monoBody
@@ -4970,6 +4973,7 @@ translateNumberMultiLet name defBody body letCanType s0 =
                                         letType =
                                             if
                                                 Mono.containsAnyMVar letType0
+                                                    || Mono.hasNarrowedRecord letType0 (Mono.typeOf monoBody)
                                                     || (not (monoTypeMentionsEco (Mono.typeOf monoBody)) && numericLeafOnlyDiff letType0 (Mono.typeOf monoBody))
                                             then
                                                 Mono.typeOf monoBody
@@ -7141,7 +7145,7 @@ specializeDestructor (TOpt.Destructor name path meta) s0 =
                             Mono.getMonoPathType monoPath
 
                         monoType =
-                            if Mono.recordKeySubset monoType0 pathType then
+                            if Mono.hasNarrowedRecord monoType0 pathType then
                                 pathType
 
                             else if not (sD.env.lss.enabled && Mono.hasTopAnno monoType0) then

@@ -3189,9 +3189,27 @@ recordNumberInstance name monoType s =
 
 
 {-| Does `recordNumberInstance`, also returning the instance's ordinal.
+
+A use site can demand a narrower extensible-record view (at top level or nested
+inside a tuple, list, custom type or outer record) than the eager copy bound
+under `name`. Widen it against the root instance's type while keeping the use's
+demanded numeric types so every copy agrees on record layouts (`MONO_007`).
 -}
 recordNumberInstanceOrd : String -> Mono.MonoType -> S -> ( ( String, Mono.MonoType, Int ), S )
-recordNumberInstanceOrd name monoType s =
+recordNumberInstanceOrd name monoType0 s =
+    let
+        monoType =
+            case Tuple.first (numberMultiRootType name s) of
+                Just eagerType ->
+                    if Mono.hasNarrowedRecord monoType0 eagerType then
+                        Mono.widenRecords monoType0 eagerType
+
+                    else
+                        monoType0
+
+                Nothing ->
+                    monoType0
+    in
     recordMultiInstance .numberMulti (\stk st -> { st | numberMulti = stk }) "$v" name monoType s
 
 

@@ -528,7 +528,8 @@ FsRes opWriteFile(const FsArgs& a) {
 }
 
 // Writes `s2` to `s1` in one worker step with options packed in `i0`: bit 0 createNew (CREATE_NEW), bit 1 sync
-// (FlushFileBuffers before closing).
+// (FlushFileBuffers before closing). When `createNew` succeeded in creating the file and a later step fails,
+// best-effort deletes the newly created file after closing the handle before returning the first failure.
 FsRes opWriteFileWith(const FsArgs& a) {
     const bool createNew = (a.i0 & 1) != 0;
     const bool sync = (a.i0 & 2) != 0;
@@ -550,8 +551,11 @@ FsRes opWriteFileWith(const FsArgs& a) {
         sc = "fsync";
     }
     DWORD closeCode = ::CloseHandle(h) ? 0 : ::GetLastError();
-    if (code) return winFail(code, sc, a.s1);
-    if (closeCode) return winFail(closeCode, "close", a.s1);
+    if (code || closeCode) {
+        if (createNew) (void)::DeleteFileW(p.c_str());
+        if (code) return winFail(code, sc, a.s1);
+        return winFail(closeCode, "close", a.s1);
+    }
     return FsRes{};
 }
 
@@ -633,7 +637,10 @@ FsRes opMakeDirectory(const FsArgs& a) {
 
 FsRes opMakeTempDirectory(const FsArgs& a) { return unsupported(a); }
 FsRes opSyncDirectories(const FsArgs& a) {
-    return FsRes::fail(ENOTSUP, "eco/system", a.paths.empty() ? std::string() : a.paths.front());
+    if (a.paths.empty()) return FsRes{};
+    FsRes r = FsRes::fail(ENOTSUP, "eco/system", a.paths.front());
+    r.n = 0;
+    return r;
 }
 FsRes opLink(const FsArgs& a) { return unsupported(a); }
 FsRes opSymlink(const FsArgs& a) { return unsupported(a); }
