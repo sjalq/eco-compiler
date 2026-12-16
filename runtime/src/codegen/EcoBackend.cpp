@@ -1097,6 +1097,20 @@ void runRS4GCAndMaybeFramePointers(Module &m, const RS4GCOptions &opts) {
         if (auto *i = dyn_cast_or_null<Instruction>(vh))
             i->setMetadata(LLVMContext::MD_noalias, md);
 
+#if !ECO_HEAP_VALIDATE
+    // RS4GC strips memory effects. The cold arm of an inline dereference
+    // only reads the forwarding chain (HEAP_030), even after relocation.
+    // Let LLVM reuse header loads across it, but never across a collection:
+    // the call reads memory and a statepoint can write the whole heap.
+    // Keep the validator's diagnostic and abort observable in checked builds.
+    if (Function *follow = m.getFunction("eco_follow_forward");
+        follow && follow->isDeclaration() && follow->hasFnAttribute("gc-leaf-function")) {
+        follow->setOnlyReadsMemory();
+        follow->setDoesNotThrow();
+        follow->setWillReturn();
+    }
+#endif
+
     if (!opts.postDumpPath.empty())
         dumpIRTo(m, opts.postDumpPath, "rs4gc");
 
@@ -1284,13 +1298,16 @@ void internalizeAndDCE(Module &m, ArrayRef<std::string> keep) {
     MPM.run(m, MAM);
 }
 
-// Returns whether a call `cb` may run a GC: it does unless its callee is an
-// LLVM intrinsic or a function declared or stamped `gc-leaf-function`. An
-// indirect call may.
-static bool reresolveCallMayCollect(const CallBase &cb) {
+// A resolution stays valid until the next possible GC. At this point
+// some markers still await expansion, notably __eco_alloc_inline, whose
+// declaration is gc-leaf but whose slow arm can collect. Capacity hoisting
+// has not run, so we cannot assume that any of those arms will disappear.
+static bool resolutionMayChange(const CallBase &cb) {
     const Function *f = cb.getCalledFunction();
     if (!f)
         return !cb.isInlineAsm();
+    if (f->isDeclaration() && markers::isMarkerName(f->getName()))
+        return markers::finalView(f->getName()) != markers::Final::Leaf;
     return !(f->isIntrinsic() || f->hasFnAttribute("gc-leaf-function"));
 }
 
@@ -1308,7 +1325,7 @@ static bool noGcPointSince(Value *prev, Instruction *at) {
             if (&inst == prev)
                 return true;
             if (auto *cb = dyn_cast<CallBase>(&inst))
-                if (reresolveCallMayCollect(*cb))
+                if (resolutionMayChange(*cb))
                     return false;
         }
         if (auto *arg = dyn_cast<Argument>(prev))
@@ -1356,6 +1373,40 @@ static void expandReresolveMarkers(Module &m) {
     }
 }
 
+// Projections of different fields lower to different loads but resolve
+// the same object. Share the first resolution in each GC-free stretch
+// of a block, before the markers become separate control-flow diamonds.
+// Nothing is hoisted: the first read still checks for forwarding (HEAP_030).
+static void reuseInlineDerefs(Function &marker) {
+    MapVector<BasicBlock *, unsigned> counts;
+    for (User *u : marker.users())
+        if (auto *ci = dyn_cast<CallInst>(u))
+            ++counts[ci->getParent()];
+
+    SmallDenseMap<Value *, CallInst *, 8> resolved;
+    for (auto [block, count] : counts) {
+        if (count < 2)
+            continue;
+        resolved.clear();
+        for (Instruction &inst : make_early_inc_range(*block)) {
+            auto *cb = dyn_cast<CallBase>(&inst);
+            if (!cb)
+                continue;
+            if (cb->getCalledFunction() != &marker) {
+                if (!resolved.empty() && resolutionMayChange(*cb))
+                    resolved.clear();
+                continue;
+            }
+            auto *ci = cast<CallInst>(cb);
+            auto [it, inserted] = resolved.try_emplace(ci->getArgOperand(0), ci);
+            if (!inserted) {
+                ci->replaceAllUsesWith(it->second);
+                ci->eraseFromParent();
+            }
+        }
+    }
+}
+
 // Replaces each `__eco_resolve_fwd` marker call in `m` with an inline
 // forwarding check:
 //
@@ -1378,6 +1429,8 @@ static void expandInlineDerefs(Module &m) {
     Function *marker = m.getFunction("__eco_resolve_fwd");
     if (!marker || marker->use_empty())
         return;
+
+    reuseInlineDerefs(*marker);
 
     LLVMContext &ctx = m.getContext();
     Type *i32Ty = Type::getInt32Ty(ctx);
@@ -3001,7 +3054,7 @@ static CallInst *earlierStringDataRead(Function *marker, CallInst *at) {
                 continue;
             if (cb->getCalledFunction() == marker && cb->getArgOperand(0) == str)
                 return cast<CallInst>(cb);
-            if (reresolveCallMayCollect(*cb))
+            if (resolutionMayChange(*cb))
                 return nullptr;
         }
         bb = bb->getUniquePredecessor();
