@@ -9,6 +9,8 @@
 //
 // It exists because nothing else at its point in the pipeline would: MLIR's CSE does not call `fold()`, and no
 // canonicalizer runs there. It is one walk over each function, in program order.
+// When the producer is unknown, the same walk reuses repeated reads of immutable fields and published array
+// lengths in a block. This is independent of the broader, opt-in CSE pass.
 //
 // A value result replaces every use of the folded op. An attribute result, the tag, is materialized as an
 // `arith.constant` just before the folded op. Folded ops are erased only after the walk. Every change is confined to
@@ -30,11 +32,14 @@
 #include "mlir/IR/BuiltinOps.h"
 #include "mlir/Pass/Pass.h"
 
+#include "llvm/ADT/DenseMap.h"
 #include "llvm/ADT/SmallVector.h"
 #include "llvm/Support/raw_ostream.h"
 
 #include <atomic>
 #include <cstdlib>
+#include <optional>
+#include <tuple>
 
 using namespace mlir;
 using namespace ::eco;
@@ -71,8 +76,27 @@ bool blockLocalOnly() {
  * chunk.
  */
 struct FoldCounts {
-    unsigned folded = 0, tagFolded = 0, skippedNonLocal = 0;
+    unsigned folded = 0, tagFolded = 0, skippedNonLocal = 0, reused = 0;
 };
+
+// Only reuse reads of the same immutable value. In particular, never merge
+// constructors or boxes: sharing two separately built objects can change
+// equality in the presence of NaN. List projections also have their own
+// cursor lowering. A builder's length can change until it is published.
+static std::optional<uint64_t> immutableReadIndex(Operation *op) {
+    if (auto p = dyn_cast<CustomProjectOp>(op))
+        return p.getFieldIndex();
+    if (auto p = dyn_cast<RecordProjectOp>(op))
+        return p.getFieldIndex();
+    if (auto p = dyn_cast<Tuple2ProjectOp>(op))
+        return p.getField();
+    if (auto p = dyn_cast<Tuple3ProjectOp>(op))
+        return p.getField();
+    if (auto len = dyn_cast<SpanLengthOp>(op))
+        if (len.getPublished() && len.getFamily() == SpanFamily::Array)
+            return 0;
+    return std::nullopt;
+}
 
 // Folds the projections, list heads and tails, and `eco.get_tag` ops in `func` whose `fold()` succeeds with one
 // result, except those skipped by the block-local limit, and adds the folds and skips to `c`.
@@ -81,14 +105,16 @@ struct FoldCounts {
 // `arith.constant` in the folded op's block. An attribute result that is not a `TypedAttr` is not applied.
 void foldFunction(func::FuncOp func, FoldCounts &c) {
     SmallVector<Operation *> dead;
+    using ReadKey = std::tuple<Block *, Value, OperationName, Type, uint64_t>;
+    DenseMap<ReadKey, Value> reads;
 
     // walk() visits ops in program order within a block, so in a chain
     // `%b = project(%a); %c = project(%b)` the uses of %b have already been
     // replaced when %c is visited, and the chain collapses in one walk.
     // Erasure is deferred so that the walk is not invalidated.
     func.walk([&](Operation *op) {
-        if (!isa<CustomProjectOp, RecordProjectOp, Tuple2ProjectOp,
-                 Tuple3ProjectOp, ListHeadOp, ListTailOp, GetTagOp>(op))
+        auto index = immutableReadIndex(op);
+        if (!index && !isa<ListHeadOp, ListTailOp, GetTagOp>(op))
             return;
         if (blockLocalOnly()) {
             Operation *def = op->getOperand(0).getDefiningOp();
@@ -98,8 +124,21 @@ void foldFunction(func::FuncOp func, FoldCounts &c) {
             }
         }
         SmallVector<OpFoldResult, 1> results;
-        if (failed(op->fold(results)) || results.size() != 1)
+        if (failed(op->fold(results)) || results.size() != 1) {
+            // The first read dominates later reads in its own block. Its
+            // result is an ordinary SSA value, relocated by RS4GC as usual.
+            if (index && !op->getOperand(0).hasOneUse()) {
+                ReadKey key{op->getBlock(), op->getOperand(0), op->getName(),
+                            op->getResult(0).getType(), *index};
+                auto [it, inserted] = reads.try_emplace(key, op->getResult(0));
+                if (!inserted) {
+                    op->getResult(0).replaceAllUsesWith(it->second);
+                    dead.push_back(op);
+                    ++c.reused;
+                }
+            }
             return;
+        }
         if (auto v = dyn_cast_if_present<Value>(results[0])) {
             op->getResult(0).replaceAllUsesWith(v);
             dead.push_back(op);
@@ -136,8 +175,7 @@ struct EcoFoldProjectPass
 
     StringRef getArgument() const override { return "eco-fold-project"; }
     StringRef getDescription() const override {
-        return "Fold eco.project.*/eco.get_tag of a dominating "
-               "eco.construct.* to the field operand / constant tag";
+        return "Fold projections and tags of constructors and reuse immutable reads in a block";
     }
 
     void runOnOperation() override {
@@ -148,7 +186,7 @@ struct EcoFoldProjectPass
             if (!f.isExternal())
                 funcs.push_back(f);
 
-        std::atomic<uint64_t> folded{0}, tagFolded{0}, skippedNonLocal{0};
+        std::atomic<uint64_t> folded{0}, tagFolded{0}, skippedNonLocal{0}, reused{0};
         eco::forEachChunk(&getContext(), funcs.size(),
                           [&](size_t lo, size_t hi) {
                               FoldCounts c;
@@ -157,12 +195,14 @@ struct EcoFoldProjectPass
                               folded += c.folded;
                               tagFolded += c.tagFolded;
                               skippedNonLocal += c.skippedNonLocal;
+                              reused += c.reused;
                           });
 
         if (foldCensus())
             llvm::errs() << "[eco-fold-project] total folded=" << folded.load()
                          << " tag_folded=" << tagFolded.load()
                          << " skipped_nonlocal=" << skippedNonLocal.load()
+                         << " reused=" << reused.load()
                          << "\n";
     }
 };

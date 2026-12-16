@@ -417,6 +417,7 @@ public:
         // Scratch for this op only: no cursor of another top-level op is visible in it.
         cursors.clear();
         rebasedCursors.clear();
+        shareArrayResolutions(top);
         collectResolved(top);
         buildClasses(top);
         if (failed(insertRebases(top)) || failed(insertBuilders(top)))
@@ -472,13 +473,60 @@ private:
     SmallVector<Value> cursors;           // Every cursor value of the current top-level op, including rebased ones.
     SmallVector<Value> rebasedCursors;    // One member per rebase inserted in the current top-level op.
     DenseMap<Value, size_t> cursorIndex;  // Each cursor's position in `cursors` (insertRebases).
-    DenseMap<Block *, std::unique_ptr<GcPrefix>> gcPrefix; // verify's per-block tables
+    DenseMap<Block *, std::unique_ptr<GcPrefix>> gcPrefix; // per-block tables for one read-only walk
     DenseMap<Region *, bool> regionGc;                      // verify: whether a region may collect
 
     // Values that are, or flow from, an eco.span.resolve result (P3.7): array
     // bases resolved once for many accesses. They are re-derived after a GC
     // point like a u8 cursor, by a new eco.span.resolve of their buffer.
     llvm::DenseSet<Value> resolvedSet;
+
+    // A checked array read first takes the length and then loads an element
+    // inside the successful arm. Resolve at the length, which already has to
+    // dereference the array, without speculating a load or moving a guard.
+    // Reuse that base only where the length dominates and no GC intervenes.
+    // The usual resolved-base analysis and verifier still check every use.
+    void shareArrayResolutions(Operation *top) {
+        gcPrefix.clear();
+        regionGc.clear();
+        DenseMap<std::pair<Block *, Value>, eco::SpanLengthOp> lengths;
+        SmallVector<std::pair<eco::SpanLengthOp, eco::SpanLoadOp>> reads;
+        // Collect before editing: collectsBetween numbers ops in each block.
+        top->walk<WalkOrder::PreOrder>([&](Operation *op) {
+            if (auto len = dyn_cast<eco::SpanLengthOp>(op)) {
+                if (len.getPublished() && len.getFamily() == eco::SpanFamily::Array)
+                    lengths[{op->getBlock(), len.getBuffer()}] = len;
+                return;
+            }
+            auto load = dyn_cast<eco::SpanLoadOp>(op);
+            if (!load || !load.getPublished() || load.getResolved() ||
+                cast<eco::SpanCursorType>(load.getCursor().getType()).getFamily() != eco::SpanFamily::Array)
+                return;
+            // Only the same block and enclosing ifs, never sibling arms or
+            // an earlier iteration. Pre-order guarantees a preceding length.
+            while (op) {
+                if (auto len = lengths.lookup({op->getBlock(), load.getBuffer()})) {
+                    if (!collectsBetween(len.getLength(), load))
+                        reads.emplace_back(len, load);
+                    break;
+                }
+                op = op->getParentOp();
+                if (!isa_and_nonnull<scf::IfOp>(op))
+                    break;
+            }
+        });
+        for (auto [len, load] : reads) {
+            Value base = len.getBuffer();
+            if (!base.getDefiningOp<eco::SpanResolveOp>()) {
+                OpBuilder b(len);
+                base = eco::SpanResolveOp::create(b, len.getLoc(), base.getType(),
+                                                eco::SpanFamily::Array, base, Value());
+                len.getBufferMutable().set(base);
+            }
+            load.getBufferMutable().set(base);
+            load.setResolved(true);
+        }
+    }
 
     // Returns whether `v` is tracked like a cursor: a `!eco.span.cursor`, or a
     // resolved array base.
@@ -1010,8 +1058,8 @@ private:
         return nullptr;
     }
 
-    // Returns `b`'s table, building it on first use. The tables hold for one
-    // `verify` call, which changes no IR.
+    // Returns `b`'s table, building it on first use. Clear both tables
+    // before another query after the IR has changed.
     const GcPrefix &prefixOf(Block *b) {
         std::unique_ptr<GcPrefix> &slot = gcPrefix[b];
         if (!slot) {
@@ -1143,7 +1191,7 @@ struct ArrayAliasScopes {
 
 // The unit attribute SpanToLLVM sets on an array eco.span.cursor whose end no
 // op reads: its lowering then reads no length, and so emits no forwarding check
-// for it (an unused `eco_follow_forward` call is not removed by LLVM).
+// for it, even in an unoptimized build.
 constexpr const char *kEndUnusedAttr = "eco.end_unused";
 
 // The unit attribute SpanToLLVM sets on an access (eco.span.store, write, copy)
@@ -1197,11 +1245,12 @@ static Value backingCapacity32(OpBuilder &b, Location loc, const SpanRuntimeFunc
     return LLVM::LoadOp::create(b, loc, b.getI32Type(), ptr, 4);
 }
 
-// Returns the length of the array `arr` as an i32, read through the forwarding check.
-static Value arrayLength32(OpBuilder &b, Location loc, const SpanRuntimeFuncs &rt, Value arr) {
+// Returns the length of the array `arr` as an i32, checking forwarding unless already resolved.
+static Value arrayLength32(OpBuilder &b, Location loc, const SpanRuntimeFuncs &rt, Value arr,
+                           bool resolved = false) {
     Value ptr = arrayFieldPtr(b, loc, rt, arr,
         LLVM::ConstantOp::create(b, loc, b.getI64Type(),
-                                 static_cast<int64_t>(layout::ArrayLengthOffset)));
+                                 static_cast<int64_t>(layout::ArrayLengthOffset)), resolved);
     return LLVM::LoadOp::create(b, loc, b.getI32Type(), ptr, 4);
 }
 
@@ -1630,7 +1679,8 @@ struct SpanLengthOpLowering : public OpConversionPattern<eco::SpanLengthOp> {
         Value len32 = op.getFamily() == eco::SpanFamily::Chunk
             ? backingCapacity32(rewriter, op.getLoc(), rt, adaptor.getBuffer())
             : op.getFamily() == eco::SpanFamily::Array
-            ? arrayLength32(rewriter, op.getLoc(), rt, adaptor.getBuffer())
+            ? arrayLength32(rewriter, op.getLoc(), rt, adaptor.getBuffer(),
+                            op.getBuffer().getDefiningOp<eco::SpanResolveOp>() != nullptr)
             : LLVM::CallOp::create(rewriter, op.getLoc(), rt.bytebufferLen,
                                    ValueRange{adaptor.getBuffer()}).getResult();
         if (op.getLength().getType().isInteger(64))
