@@ -53,6 +53,7 @@
 #include "llvm/ADT/SetVector.h"
 #include "llvm/ADT/bit.h"
 #include <iterator>
+#include <limits>
 #include <optional>
 
 // The fused reads and writes below swap bytes (`LLVM::ByteSwapOp`) only for a big-endian request, which is
@@ -506,9 +507,23 @@ static void hoistArrayLengths(scf::WhileOp loop) {
         !matchPattern(branch.thenYield()->getOperand(flag), m_One()) ||
         !matchPattern(branch.elseYield()->getOperand(flag), m_Zero()))
         return;
-    auto test = negatedGuard<eco::IntLtOp>(branch);
-    if (!test || &loop.getAfterBody()->front() != test)
+    Value cmpLhs, cmpRhs;
+    Operation *testOp = nullptr;
+    Operation *negOp = nullptr;
+    if (auto lt = negatedGuard<eco::IntLtOp>(branch); lt && &loop.getAfterBody()->front() == lt) {
+        cmpLhs = lt.getLhs();
+        cmpRhs = lt.getRhs();
+        testOp = lt;
+        negOp = branch.getCondition().getDefiningOp();
+    } else if (auto ge = branch.getCondition().getDefiningOp<eco::IntGeOp>();
+               ge && &loop.getAfterBody()->front() == ge && ge->hasOneUse() &&
+               ge->getNextNode() == branch) {
+        cmpLhs = ge.getLhs();
+        cmpRhs = ge.getRhs();
+        testOp = ge;
+    } else {
         return;
+    }
 
     // Only top-level reads in the step are guaranteed to execute on
     // entry. Their array must come from outside the loop, possibly via
@@ -548,7 +563,9 @@ static void hoistArrayLengths(scf::WhileOp loop) {
     auto compare = [&](OpBuilder &b, ValueRange args) {
         IRMapping map;
         map.map(after, args);
-        return b.clone(*test, map)->getResult(0);
+        Value lhs = map.lookupOrDefault(cmpLhs);
+        Value rhs = map.lookupOrDefault(cmpRhs);
+        return eco::IntLtOp::create(b, loc, b.getI1Type(), lhs, rhs).getResult();
     };
     OpBuilder b(loop);
     auto guard = scf::IfOp::create(b, loc, loop.getResultTypes(), compare(b, loop.getInits()), true);
@@ -573,16 +590,325 @@ static void hoistArrayLengths(scf::WhileOp loop) {
     Block *step = branch.elseBlock();
     loop.getAfterBody()->getOperations().splice(branch->getIterator(), step->getOperations(),
                                                step->begin(), branch.elseYield()->getIterator());
-    Operation *neg = branch.getCondition().getDefiningOp();
     branch.erase();
-    neg->erase();
-    test.erase();
+    if (negOp)
+        negOp->erase();
+    testOp->erase();
 
     for (Operation *op : hoist)
         op->moveBefore(guard.thenBlock(), guard.thenBlock()->end());
     loop->moveBefore(guard.thenBlock(), guard.thenBlock()->end());
     b.setInsertionPointToEnd(guard.thenBlock());
     scf::YieldOp::create(b, loc, loop.getResults());
+}
+
+//===----------------------------------------------------------------------===//
+// Loop bounds-check versioning for published array reads
+//===----------------------------------------------------------------------===//
+//
+// After `combineAdjacentReads` and `hoistArrayLengths`, a GC-free counted
+// array scan looks like:
+//
+//   while (i < end) {
+//     ... checked array reads on i or base + i against loop-invariant lengths ...
+//     i_next = i + step
+//   }
+//
+// Version the loop behind an exact, overflow-free i128 pre-loop check that
+// proves every iteration's indices stay within [0, length - count] without
+// signed i64 wraparound. The fast clone splices each checked read's fast arm
+// inline, removing every bounds branch from the inner loop and enabling LLVM
+// vectorization; the else arm keeps the original checked loop verbatim.
+
+struct AffineIndex {
+    Value base;          // loop-invariant i64 base, or nullptr for 0
+    int64_t constOff = 0;
+    bool hasInnerAdd = false; // true when `(base + iv) + constOff` computes `base + iv` in i64
+};
+
+struct VersionedRead {
+    scf::IfOp branch;
+    bool fastIsThen = true;
+    eco::SpanLengthOp length;
+    int64_t count = 1;
+    AffineIndex index;
+    SmallVector<Operation *, 6> guardOps; // candidate dead ops in reverse-def order
+};
+
+static bool isLoopInvariant(Value v, Operation *loop) {
+    return !loop->isAncestor(v.getParentBlock()->getParentOp());
+}
+
+static std::optional<int64_t> matchSmallConst(Value v) {
+    APInt c;
+    if (!matchPattern(v, m_ConstantInt(&c)))
+        return std::nullopt;
+    int64_t val = c.getSExtValue();
+    constexpr int64_t kLimit = 1LL << 30;
+    if (val < -kLimit || val > kLimit)
+        return std::nullopt;
+    return val;
+}
+
+static std::optional<AffineIndex> decomposeAffineIndex(Value v, Value iv, Operation *loop) {
+    if (v == iv)
+        return AffineIndex{Value(), 0, false};
+    auto add = v.getDefiningOp<eco::IntAddOp>();
+    if (!add)
+        return std::nullopt;
+    Value lhs = add.getLhs(), rhs = add.getRhs();
+    if (lhs == iv) {
+        if (auto c = matchSmallConst(rhs))
+            return AffineIndex{Value(), *c, false};
+        if (isLoopInvariant(rhs, loop))
+            return AffineIndex{rhs, 0, false};
+        return std::nullopt;
+    }
+    if (rhs == iv) {
+        if (auto c = matchSmallConst(lhs))
+            return AffineIndex{Value(), *c, false};
+        if (isLoopInvariant(lhs, loop))
+            return AffineIndex{lhs, 0, false};
+        return std::nullopt;
+    }
+    Value inner;
+    std::optional<int64_t> c;
+    if ((c = matchSmallConst(rhs)))
+        inner = lhs;
+    else if ((c = matchSmallConst(lhs)))
+        inner = rhs;
+    else
+        return std::nullopt;
+    auto innerAdd = inner.getDefiningOp<eco::IntAddOp>();
+    if (!innerAdd)
+        return std::nullopt;
+    Value il = innerAdd.getLhs(), ir = innerAdd.getRhs();
+    if (il == iv && isLoopInvariant(ir, loop))
+        return AffineIndex{ir, *c, true};
+    if (ir == iv && isLoopInvariant(il, loop))
+        return AffineIndex{il, *c, true};
+    return std::nullopt;
+}
+
+static std::optional<VersionedRead> matchVersionedRead(scf::IfOp branch, Value iv, scf::WhileOp loop) {
+    if (!branch.getElseRegion().hasOneBlock() || branch.getNumResults() == 0)
+        return std::nullopt;
+
+    // Form A: combined adjacent reads produced by `combineReads`:
+    //   %limit = arith.subi %len, %count
+    //   %lo    = arith.cmpi sge, %start, 0
+    //   %hi    = arith.cmpi sle, %start, %limit
+    //   %fits  = arith.andi %lo, %hi
+    //   scf.if %fits { fast loads } else { per-element fallback }
+    if (auto fits = branch.getCondition().getDefiningOp<arith::AndIOp>()) {
+        auto lo = fits.getLhs().getDefiningOp<arith::CmpIOp>();
+        auto hi = fits.getRhs().getDefiningOp<arith::CmpIOp>();
+        if (lo && hi && lo.getPredicate() == arith::CmpIPredicate::sge &&
+            hi.getPredicate() == arith::CmpIPredicate::sle &&
+            matchPattern(lo.getRhs(), m_Zero()) && lo.getLhs() == hi.getLhs()) {
+            auto limit = hi.getRhs().getDefiningOp<arith::SubIOp>();
+            if (limit) {
+                auto len = limit.getLhs().getDefiningOp<eco::SpanLengthOp>();
+                auto count = matchSmallConst(limit.getRhs());
+                bool thenStraightLine = true;
+                for (Operation &op : branch.thenBlock()->without_terminator()) {
+                    if (op.getNumRegions() != 0) {
+                        thenStraightLine = false;
+                        break;
+                    }
+                }
+                if (thenStraightLine && len && len.getPublished() &&
+                    len.getFamily() == eco::SpanFamily::Array &&
+                    isLoopInvariant(len.getLength(), loop) && count && *count >= 1) {
+                    if (auto affine = decomposeAffineIndex(lo.getLhs(), iv, loop)) {
+                        VersionedRead vr;
+                        vr.branch = branch;
+                        vr.fastIsThen = true;
+                        vr.length = len;
+                        vr.count = *count;
+                        vr.index = *affine;
+                        vr.guardOps = {fits, hi, lo, limit};
+                        return vr;
+                    }
+                }
+            }
+        }
+    }
+
+    // Form B: single checked read (`checkedRead` pattern):
+    //   %upper = eco.int.lt %idx, %len
+    //   %hi    = arith.xori %upper, true
+    //   %ok    = scf.if %hi { false } else { eco.int.ge %idx, 0 }
+    //   %miss  = arith.xori %ok, true
+    //   scf.if %miss { default } else { cursor; load }
+    if (branch.getNumResults() == 1 && !branch.elseBlock()->without_terminator().empty()) {
+        Operation *lastFast = branch.elseYield()->getPrevNode();
+        if (auto load = dyn_cast_or_null<eco::SpanLoadOp>(lastFast)) {
+            if (auto cr = checkedRead(load); cr && cr->read == branch) {
+                auto len = cr->upper.getRhs().getDefiningOp<eco::SpanLengthOp>();
+                if (len && isLoopInvariant(len.getLength(), loop)) {
+                    if (auto affine = decomposeAffineIndex(cr->upper.getLhs(), iv, loop)) {
+                        VersionedRead vr;
+                        vr.branch = branch;
+                        vr.fastIsThen = false;
+                        vr.length = len;
+                        vr.count = 1;
+                        vr.index = *affine;
+                        Operation *miss = branch.getCondition().getDefiningOp();
+                        auto ok = dyn_cast_or_null<scf::IfOp>(
+                            cast<arith::XOrIOp>(miss).getLhs().getDefiningOp());
+                        Operation *hi = ok ? ok.getCondition().getDefiningOp() : nullptr;
+                        vr.guardOps = {miss, ok, hi, cr->upper};
+                        return vr;
+                    }
+                }
+            }
+        }
+    }
+
+    return std::nullopt;
+}
+
+static void versionArrayReadLoop(scf::WhileOp loop) {
+    auto cond = loop.getConditionOp();
+    auto before = loop.getBeforeArguments(), after = loop.getAfterArguments();
+    auto lt = cond.getCondition().getDefiningOp<eco::IntLtOp>();
+    if (!lt || &loop.getBeforeBody()->front() != lt || lt->getNextNode() != cond ||
+        !llvm::equal(cond.getArgs(), before))
+        return;
+    auto ivBefore = dyn_cast<BlockArgument>(lt.getLhs());
+    if (!ivBefore || ivBefore.getOwner() != loop.getBeforeBody())
+        return;
+    Value end = lt.getRhs();
+    if (!isLoopInvariant(end, loop))
+        return;
+
+    unsigned ivIdx = ivBefore.getArgNumber();
+    Value iv = after[ivIdx];
+    Value init = loop.getInits()[ivIdx];
+
+    auto yield = loop.getYieldOp();
+    auto stepAdd = yield.getOperand(ivIdx).getDefiningOp<eco::IntAddOp>();
+    if (!stepAdd)
+        return;
+    std::optional<int64_t> stepOpt;
+    if (stepAdd.getLhs() == iv)
+        stepOpt = matchSmallConst(stepAdd.getRhs());
+    else if (stepAdd.getRhs() == iv)
+        stepOpt = matchSmallConst(stepAdd.getLhs());
+    if (!stepOpt || *stepOpt < 1)
+        return;
+    int64_t step = *stepOpt;
+
+    // Require the same GC-free, pure scalar + array-read body as `hoistArrayLengths`.
+    if (loop.getAfterBody()->walk([](Operation *op) {
+            if (isa<scf::IfOp, scf::YieldOp, eco::CustomProjectOp>(op))
+                return WalkResult::advance();
+            if (isa<eco::SpanCursorOp, eco::SpanLoadOp, eco::SpanLengthOp>(op))
+                return isMemoryEffectFree(op) ? WalkResult::advance() : WalkResult::interrupt();
+            if (op->getNumRegions() || !isPure(op) ||
+                !llvm::all_of(op->getResultTypes(), [](Type t) { return t.isIntOrFloat(); }))
+                return WalkResult::interrupt();
+            return WalkResult::advance();
+        }).wasInterrupted())
+        return;
+
+    SmallVector<VersionedRead, 4> reads;
+    for (auto branch : loop.getAfterBody()->getOps<scf::IfOp>()) {
+        if (auto vr = matchVersionedRead(branch, iv, loop))
+            reads.push_back(std::move(*vr));
+    }
+    if (reads.empty())
+        return;
+
+    auto loc = loop.getLoc();
+    OpBuilder b(loop);
+    auto i128 = b.getIntegerType(128);
+    auto c128 = [&](int64_t v) -> Value {
+        return arith::ConstantOp::create(
+            b, loc, b.getIntegerAttr(i128, APInt(128, static_cast<uint64_t>(v), /*isSigned=*/true)));
+    };
+    auto ext128 = [&](Value v) -> Value {
+        return arith::ExtSIOp::create(b, loc, i128, v);
+    };
+
+    Value init128 = ext128(init);
+    Value end128 = ext128(end);
+    Value one128 = c128(1);
+    Value zero128 = c128(0);
+    Value minI64 = c128(std::numeric_limits<int64_t>::min());
+    Value maxI64 = c128(std::numeric_limits<int64_t>::max());
+    Value lastIv128 = arith::SubIOp::create(b, loc, end128, one128);
+
+    // 1. At least one iteration executes and `iv + step` never wraps signed i64.
+    Value ok = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::slt, init128, end128);
+    Value maxNext128 = arith::AddIOp::create(b, loc, lastIv128, c128(step));
+    Value noIvWrap = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::sle, maxNext128, maxI64);
+    ok = arith::AndIOp::create(b, loc, ok, noIvWrap);
+
+    // 2. Every matched read's full index range stays in [0, len - count] without i64 wrap.
+    for (VersionedRead &vr : reads) {
+        Value firstBase = init128;
+        Value lastBase = lastIv128;
+        if (vr.index.base) {
+            Value base128 = ext128(vr.index.base);
+            firstBase = arith::AddIOp::create(b, loc, base128, init128);
+            lastBase = arith::AddIOp::create(b, loc, base128, lastIv128);
+        }
+        if (vr.index.hasInnerAdd) {
+            Value innerLo = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::sge, firstBase, minI64);
+            Value innerHi = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::sle, lastBase, maxI64);
+            ok = arith::AndIOp::create(b, loc, ok, arith::AndIOp::create(b, loc, innerLo, innerHi));
+        }
+        Value firstIdx = firstBase;
+        Value lastIdx = lastBase;
+        if (vr.index.constOff != 0) {
+            Value off128 = c128(vr.index.constOff);
+            firstIdx = arith::AddIOp::create(b, loc, firstBase, off128);
+            lastIdx = arith::AddIOp::create(b, loc, lastBase, off128);
+        }
+        Value len128 = ext128(vr.length.getLength());
+        Value maxStart = arith::SubIOp::create(b, loc, len128, c128(vr.count));
+        Value loOk = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::sge, firstIdx, zero128);
+        Value hiOk = arith::CmpIOp::create(b, loc, arith::CmpIPredicate::sle, lastIdx, maxStart);
+        ok = arith::AndIOp::create(b, loc, ok, arith::AndIOp::create(b, loc, loOk, hiOk));
+    }
+
+    auto vguard = scf::IfOp::create(b, loc, loop.getResultTypes(), ok, true);
+    OpBuilder thenB = OpBuilder::atBlockBegin(vguard.thenBlock());
+    IRMapping cloneMap;
+    auto fastLoop = cast<scf::WhileOp>(thenB.clone(*loop, cloneMap));
+    scf::YieldOp::create(thenB, loc, fastLoop.getResults());
+
+    // Splice each matched checked read's fast arm inline in the fast clone.
+    for (VersionedRead &vr : reads) {
+        auto fastBranch = cast<scf::IfOp>(cloneMap.lookup(vr.branch.getOperation()));
+        Block *fastBlock = vr.fastIsThen ? fastBranch.thenBlock() : fastBranch.elseBlock();
+        auto fastYield = cast<scf::YieldOp>(fastBlock->getTerminator());
+        fastBranch.replaceAllUsesWith(fastYield.getOperands());
+        auto &bodyOps = fastBranch->getBlock()->getOperations();
+        bodyOps.splice(fastBranch->getIterator(), fastBlock->getOperations(),
+                       fastBlock->begin(), fastYield->getIterator());
+        fastBranch.erase();
+        for (Operation *origGuard : vr.guardOps) {
+            if (!origGuard)
+                continue;
+            if (Operation *cloned = cloneMap.lookupOrNull(origGuard); cloned && cloned->use_empty())
+                cloned->erase();
+        }
+    }
+
+    loop.replaceAllUsesWith(vguard.getResults());
+    loop->moveBefore(vguard.elseBlock(), vguard.elseBlock()->end());
+    OpBuilder elseB = OpBuilder::atBlockEnd(vguard.elseBlock());
+    scf::YieldOp::create(elseB, loc, loop.getResults());
+}
+
+static void versionArrayReadLoops(Operation *top) {
+    SmallVector<scf::WhileOp, 4> loops;
+    top->walk([&](scf::WhileOp loop) { loops.push_back(loop); });
+    for (scf::WhileOp loop : loops)
+        versionArrayReadLoop(loop);
 }
 
 static void combineAdjacentReads(Operation *top) {
@@ -3312,6 +3638,7 @@ struct SpanToLLVMPass : public PassWrapper<SpanToLLVMPass, OperationPass<ModuleO
             for (size_t i = lo; i < hi; ++i) {
                 combineAdjacentReads(spanTops[i]);
                 spanTops[i]->walk(hoistArrayLengths);
+                versionArrayReadLoops(spanTops[i]);
                 if (failed(gcSafety.run(spanTops[i]))) {
                     anyFailed.store(true, std::memory_order_relaxed);
                     return;
