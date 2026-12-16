@@ -870,7 +870,7 @@ set(ECO_KERNEL_MODS MVar Hash NativeDriver GC Crash
 # Kernel modules of the public eco/system package (system-kernel-cpp/). Each
 # names a static lib EcoSystem_<mod>.
 set(ECO_SYSTEM_MODS Core System Stream FileSystem ChildProcess Terminal HttpServer HttpStream
-    Socket Tls WebSocket Dom FNV Bitmap SeqDictTrie
+    Socket Tls WebSocket Dom FNV Bitmap SeqDictTrie Crypto
     CACHE INTERNAL "Eco system module names — drives static lib targets and bundle install"
 )
 

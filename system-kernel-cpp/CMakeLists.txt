@@ -325,11 +325,14 @@ target_link_libraries(EcoSystem_Dom PRIVATE ElmKernel_VirtualDom)
 # kernel (plans/retire-jsarray2.md).
 eco_system_module(FNV          POSIX
     src/eco-system/FNV/FNVExports.cpp
-    src/eco-system/FNV/Sha256Exports.cpp
     src/eco-system/FNV/FlatArrayBytesExports.cpp)
+# Cryptographic hashing (Crypto.Hash): SHA-256 on OpenSSL EVP (POSIX) or
+# portable FIPS 180-4 (Windows). OpenSSL is already on every POSIX AOT link.
+eco_system_module(Crypto       POSIX
+    src/eco-system/Crypto/CryptoExports.cpp)
 if(NOT WIN32)
     find_package(OpenSSL REQUIRED)
-    target_link_libraries(EcoSystem_FNV PRIVATE OpenSSL::Crypto)
+    target_link_libraries(EcoSystem_Crypto PRIVATE OpenSSL::Crypto)
 endif()
 # Bitmap counts set bits for SeqDict's trie (BitmapExports.cpp); the compiler makes most calls intrinsics.
 eco_system_module(Bitmap       POSIX

@@ -42,17 +42,6 @@ function _FNV_value(hashed) {
     return hashed.b;
 }
 
-function _FNV_sha256(bytes) {
-    var view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    var digest = require('crypto').createHash('sha256').update(view).digest();
-    return new DataView(digest.buffer, digest.byteOffset, digest.byteLength);
-}
-
-function _FNV_sha256Hex(bytes) {
-    var view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
-    return require('crypto').createHash('sha256').update(view).digest('hex');
-}
-
 var _FNV_decodeFloat64Array = F4(function(isLE, offset, count, bytes) {
     if (offset < 0 || count <= 0 || offset > bytes.byteLength || count > Math.floor((bytes.byteLength - offset) / 8)) {
         return [];

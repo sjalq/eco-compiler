@@ -1,14 +1,14 @@
 kernel,file,sha256,audited
 Eco.Crash.crash,eco-kernel-cpp/src/eco-kernel/Crash.cpp,cc5091c127b965ecd548e25a2e9fc9d98964a9d5d0bab41aebd0012ea70063ca,2026-12-08T15:16:18
 Eco.Crash.crash,eco-kernel-cpp/src/eco-kernel/CrashExports.cpp,a4f698ee21a6561772520ab0b6c8a841e7783394defb3d047878e25ff54a69c2,2026-12-08T15:16:18
+Eco.Crypto.sha256,system-kernel-cpp/src/eco-system/Crypto/CryptoExports.cpp,00f2af39087e518be91e7403bb93f0c16dcae040f6c87d9d2c363280572ce98b,2026-12-16T14:55:47
+Eco.Crypto.sha256Hex,system-kernel-cpp/src/eco-system/Crypto/CryptoExports.cpp,00f2af39087e518be91e7403bb93f0c16dcae040f6c87d9d2c363280572ce98b,2026-12-16T14:55:47
 Eco.FNV.decodeFloat64Array,system-kernel-cpp/src/eco-system/FNV/FlatArrayBytesExports.cpp,8c972afdab240750f5ab07e485f20ff0b0c9ac1e1528ec492ea56561bc29c50d,2026-12-16T09:10:00
 Eco.FNV.encodeFloat64Array,system-kernel-cpp/src/eco-system/FNV/FlatArrayBytesExports.cpp,8c972afdab240750f5ab07e485f20ff0b0c9ac1e1528ec492ea56561bc29c50d,2026-12-16T09:10:00
 Eco.FNV.hash,runtime/src/allocator/ValueHash.cpp,d4cee7b88d82a4dd36828a2bdcec71933829d3f45ead8f74b0a6cf30df53ef3b,2026-12-08T20:16:48
 Eco.FNV.hash,system-kernel-cpp/src/eco-system/FNV/FNVExports.cpp,9df2e0d9154840c4e46eb92204b3034537ecdc7b03fb3ce1bf94eeb40ffdfcc1,2026-12-08T20:16:48
 Eco.FNV.hashed,runtime/src/allocator/ValueHash.cpp,d4cee7b88d82a4dd36828a2bdcec71933829d3f45ead8f74b0a6cf30df53ef3b,2026-12-08T20:16:48
 Eco.FNV.hashed,system-kernel-cpp/src/eco-system/FNV/FNVExports.cpp,9df2e0d9154840c4e46eb92204b3034537ecdc7b03fb3ce1bf94eeb40ffdfcc1,2026-12-08T20:16:48
-Eco.FNV.sha256,system-kernel-cpp/src/eco-system/FNV/Sha256Exports.cpp,265c04c6bf95d4f7109fcbf3692909a0b1db8f8c14998a319f5b6449866b0c41,2026-12-16T12:04:05
-Eco.FNV.sha256Hex,system-kernel-cpp/src/eco-system/FNV/Sha256Exports.cpp,265c04c6bf95d4f7109fcbf3692909a0b1db8f8c14998a319f5b6449866b0c41,2026-12-16T12:04:05
 Eco.FNV.value,system-kernel-cpp/src/eco-system/FNV/FNVExports.cpp,9df2e0d9154840c4e46eb92204b3034537ecdc7b03fb3ce1bf94eeb40ffdfcc1,2026-12-08T20:16:48
 Eco.MVar.drop,eco-kernel-cpp/src/eco-kernel/MVar.cpp,77e3c9f6c8b2bd64341970a9d1214959e9e7d4ca48a4ac7007b874700df0eba2,2026-12-08T15:41:56
 Eco.MVar.drop,eco-kernel-cpp/src/eco-kernel/MVarExports.cpp,fdaecc069e4bf56b73e826c10fbdba6beb3efe55ef865f1637bcac3418207f77,2026-12-08T15:41:56

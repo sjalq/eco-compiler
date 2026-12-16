@@ -1,21 +1,24 @@
-//===- Sha256Exports.cpp - Hardware-backed SHA-256 exports for eco/system -===//
+//===- CryptoExports.cpp - C exports of Eco.Kernel.Crypto -----------------===//
 //
-// `Hash.sha256 : Bytes -> Bytes` and `Hash.sha256Hex : Bytes -> String` compute
-// the FIPS 180-4 SHA-256 digest of any Bytes value (flat ByteBuffer, large byte
-// buffer, slice, or the Empty constant).
+// `Crypto.Hash.sha256 : Bytes -> Bytes` and
+// `Crypto.Hash.sha256Hex : Bytes -> String` compute the FIPS 180-4 SHA-256
+// digest of any Bytes value (flat ByteBuffer, large byte buffer, slice, or the
+// Empty constant).
 //
-// On POSIX builds OpenSSL 3's `SHA256` is used (already linked into native AOT
-// executables and tests for TLS/WebSockets), enabling ARMv8-CE and x86 SHA-NI /
-// AVX2 acceleration. On Windows a self-contained FIPS 180-4 implementation runs
-// so the kernel stays portable with no extra link dependencies.
+// On POSIX builds OpenSSL EVP (`EVP_Digest` with `EVP_sha256()`) is used
+// (libcrypto is already linked into native AOT executables and tests for
+// TLS/WebSockets), enabling ARMv8-CE and x86 SHA-NI / AVX2 acceleration, with
+// the self-contained FIPS 180-4 implementation as a zero-allocation fallback.
+// On Windows the self-contained FIPS 180-4 implementation runs directly with no
+// extra link dependencies.
 //
 // GC safety: the input Bytes view is hashed completely into a 32-byte stack
 // buffer BEFORE allocating the output ByteBuffer or String, so no raw pointer
-// into the Elm heap crosses an allocation point.
+// into the Elm heap crosses an allocation point. Hex formatting writes into a
+// stack u8[64] or u16[64] buffer with zero C++ heap allocations.
 //
 //===----------------------------------------------------------------------===//
 
-#include "KernelExports.h"
 #include "allocator/Allocator.hpp"
 #include "allocator/Heap.hpp"
 #include "allocator/HeapHelpers.hpp"
@@ -26,14 +29,13 @@
 #include <cstring>
 
 #ifndef _WIN32
-#include <openssl/sha.h>
+#include <openssl/evp.h>
 #endif
 
 using namespace Elm;
 
 namespace {
 
-#ifdef _WIN32
 inline uint32_t rotr32(uint32_t x, unsigned n) {
     return (x >> n) | (x << (32u - n));
 }
@@ -87,7 +89,7 @@ void compressBlock(const uint8_t block[64], uint32_t state[8]) {
     state[4] += e; state[5] += f; state[6] += g; state[7] += h;
 }
 
-void computeSha256(const uint8_t* data, size_t len, uint8_t out[32]) {
+void computeSha256Portable(const uint8_t* data, size_t len, uint8_t out[32]) {
     uint32_t state[8] = {
         0x6a09e667u, 0xbb67ae85u, 0x3c6ef372u, 0xa54ff53au,
         0x510e527fu, 0x9b05688cu, 0x1f83d9abu, 0x5be0cd19u,
@@ -115,16 +117,20 @@ void computeSha256(const uint8_t* data, size_t len, uint8_t out[32]) {
         out[i * 4 + 3] = static_cast<uint8_t>(state[i] & 0xFFu);
     }
 }
-#else
+
 void computeSha256(const uint8_t* data, size_t len, uint8_t out[32]) {
+#ifndef _WIN32
     static constexpr uint8_t kEmpty = 0;
-    ::SHA256(len > 0 ? data : &kEmpty, len, out);
-}
+    if (::EVP_Digest(len > 0 ? data : &kEmpty, len, out, nullptr, ::EVP_sha256(), nullptr) == 1) {
+        return;
+    }
 #endif
+    computeSha256Portable(data, len, out);
+}
 
 } // namespace
 
-extern "C" Elm::HPtr Eco_Kernel_FNV_sha256(Elm::HPtr bytes) {
+extern "C" Elm::HPtr Eco_Kernel_Crypto_sha256(Elm::HPtr bytes) {
     void* ptr = alloc::resolveBytesOrNull(bytes.toHPointer());
     auto v = alloc::byteBufferView(ptr);
     uint8_t digest[32];
@@ -132,7 +138,7 @@ extern "C" Elm::HPtr Eco_Kernel_FNV_sha256(Elm::HPtr bytes) {
     return Elm::HPtr::fromBits(hpBits(alloc::allocByteBuffer(digest, 32)));
 }
 
-extern "C" Elm::HPtr Eco_Kernel_FNV_sha256Hex(Elm::HPtr bytes) {
+extern "C" Elm::HPtr Eco_Kernel_Crypto_sha256Hex(Elm::HPtr bytes) {
     void* ptr = alloc::resolveBytesOrNull(bytes.toHPointer());
     auto v = alloc::byteBufferView(ptr);
     uint8_t digest[32];

@@ -832,6 +832,16 @@ facts =
                 { scope = Transports
                 }
           )
+        , ( ( "Eco", "Crypto", "sha256" )
+          , TypeFaithful
+                { scope = Inert
+                }
+          )
+        , ( ( "Eco", "Crypto", "sha256Hex" )
+          , TypeFaithful
+                { scope = Inert
+                }
+          )
         , ( ( "Eco", "FNV", "hash" )
           , TypeFaithful
                 { scope = Transports
@@ -845,16 +855,6 @@ facts =
         , ( ( "Eco", "FNV", "value" )
           , TypeFaithful
                 { scope = Transports
-                }
-          )
-        , ( ( "Eco", "FNV", "sha256" )
-          , TypeFaithful
-                { scope = Inert
-                }
-          )
-        , ( ( "Eco", "FNV", "sha256Hex" )
-          , TypeFaithful
-                { scope = Inert
                 }
           )
         , ( ( "Eco", "FNV", "decodeFloat64Array" )

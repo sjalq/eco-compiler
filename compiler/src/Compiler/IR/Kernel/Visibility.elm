@@ -382,6 +382,8 @@ inspectingKernels =
       List.map (\n -> ( ( "Bytes", n ), Inspects [ ( "elm/core:Platform", "Task" ) ] )) [ "getHostEndianness" ]
     , -- ChildProcess: system-kernel-cpp/src/eco-system/ChildProcess/ChildProcessExports.cpp
       List.map (\n -> ( ( "ChildProcess", n ), Inspects [ ( "elm/bytes:Bytes", "Bytes" ) ] )) [ "run" ]
+    , -- Crypto: system-kernel-cpp/src/eco-system/Crypto/CryptoExports.cpp hashes Bytes into 32-byte Bytes or hex String.
+      List.map (\n -> ( ( "Crypto", n ), Inspects [ ( "elm/bytes:Bytes", "Bytes" ) ] )) [ "sha256", "sha256Hex" ]
     , -- Dom: system-kernel-cpp/src/eco-system/Dom/DomExports.cpp
       List.map (\n -> ( ( "Dom", n ), Inspects [ ( "eco/system:Html.Dom", "Fact" ), ( "elm/virtual-dom:VirtualDom", "Attribute" ) ] )) [ "fromAttribute" ]
     , -- Dom: system-kernel-cpp/src/eco-system/Dom/DomExports.cpp
@@ -430,8 +432,6 @@ inspectingKernels =
     , -- FNV: system-kernel-cpp/src/eco-system/FNV/FNVExports.cpp builds and reads Hash.Hashed (HEAP_089);
       -- its value is a type-variable value only moved.
       List.map (\n -> ( ( "FNV", n ), Inspects [ ( "eco/system:Hash", "Hashed" ) ] )) [ "hashed", "value" ]
-    , -- FNV: system-kernel-cpp/src/eco-system/FNV/Sha256Exports.cpp hashes Bytes into 32-byte Bytes or hex String.
-      List.map (\n -> ( ( "FNV", n ), Inspects [ ( "elm/bytes:Bytes", "Bytes" ) ] )) [ "sha256", "sha256Hex" ]
     , -- FNV: system-kernel-cpp/src/eco-system/FNV/FlatArrayBytesExports.cpp bulk-converts Bytes and JsArray Float.
       List.map (\n -> ( ( "FNV", n ), Inspects [ ( "elm/bytes:Bytes", "Bytes" ), ( "eco/system:JsArray", "JsArray" ) ] )) [ "decodeFloat64Array", "encodeFloat64Array" ]
     , -- Json: elm-kernel-cpp/src/json/JsonExports.cpp

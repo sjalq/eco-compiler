@@ -567,22 +567,22 @@ rows =
             , evidence = "system-kernel-cpp/src/eco-system/FNV/FNVExports.cpp:44-48"
         }
       )
-    , ( ( "Eco", "FNV", "sha256" )
-        -- Hash.sha256: reads the Bytes payload into a 32-byte digest and
+    , ( ( "Eco", "Crypto", "sha256" )
+        -- Crypto.Hash.sha256: reads the Bytes payload into a 32-byte stack digest and
         -- allocates one 32-byte ByteBuffer.
       , { auditedPure
             | params = [ PBorrowed ]
             , gcAlloc = GcFixed 1
-            , evidence = "system-kernel-cpp/src/eco-system/FNV/Sha256Exports.cpp:Eco_Kernel_FNV_sha256"
+            , evidence = "system-kernel-cpp/src/eco-system/Crypto/CryptoExports.cpp:Eco_Kernel_Crypto_sha256"
         }
       )
-    , ( ( "Eco", "FNV", "sha256Hex" )
-        -- Hash.sha256Hex: reads the Bytes payload into a 32-byte digest and
-        -- allocates one 64-character lowercase hex String.
+    , ( ( "Eco", "Crypto", "sha256Hex" )
+        -- Crypto.Hash.sha256Hex: reads the Bytes payload into a 32-byte stack digest,
+        -- formats into stack u8[64]/u16[64], and allocates one 64-character lowercase hex String.
       , { auditedPure
             | params = [ PBorrowed ]
             , gcAlloc = GcFixed 1
-            , evidence = "system-kernel-cpp/src/eco-system/FNV/Sha256Exports.cpp:Eco_Kernel_FNV_sha256Hex"
+            , evidence = "system-kernel-cpp/src/eco-system/Crypto/CryptoExports.cpp:Eco_Kernel_Crypto_sha256Hex"
         }
       )
     , ( ( "Eco", "FNV", "decodeFloat64Array" )
