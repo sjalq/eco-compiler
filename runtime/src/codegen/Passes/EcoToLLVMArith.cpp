@@ -36,6 +36,7 @@
 #include "../../allocator/Heap.hpp"
 
 #include "mlir/Dialect/Arith/IR/Arith.h"
+#include "mlir/IR/Matchers.h"
 
 using namespace mlir;
 using namespace eco;
@@ -1370,8 +1371,60 @@ struct IntPopCount32OpLowering : public OpConversionPattern<IntPopCount32Op> {
     }
 };
 
+// Match a masked 32-bit rotate in 64-bit Elm Int arithmetic. LLVM normally
+// combines complementary shifts of the *same* width, but here the shifts
+// are i64 and only the low 32 bits of the input and output participate.
+static bool intConstant(Value v, uint64_t n) {
+    APInt c;
+    return matchPattern(v, m_ConstantInt(&c)) && c == n;
+}
+
+static Value lowWordInput(IntAndOp mask) {
+    if (mask && intConstant(mask.getLhs(), UINT32_MAX))
+        return mask.getRhs();
+    if (mask && intConstant(mask.getRhs(), UINT32_MAX))
+        return mask.getLhs();
+    return {};
+}
+
+// low32((low32(x) >>> k) | (low32(x) << (32 - k))). With c = k mod 64
+// (CGEN_085), c in [0,32] rotates by c mod 32, including the identity at
+// both endpoints. For c in [33,63] both shift counts exceed 32, so the
+// low word is zero. A plain i32 rotate would be wrong in that range.
+static Value rotateLowWord(IntAndOp op, ConversionPatternRewriter &rewriter) {
+    Value input = lowWordInput(op);
+    if (!input)
+        return {};
+    auto join = input.getDefiningOp<IntOrOp>();
+    if (!join)
+        return {};
+    Value right = join.getLhs(), left = join.getRhs();
+    if (right.getDefiningOp<IntShiftLeftOp>())
+        std::swap(right, left);
+    auto shr = right.getDefiningOp<IntShiftRightZfOp>();
+    auto shl = left.getDefiningOp<IntShiftLeftOp>();
+    if (!shr || !shl || shr.getValue() != shl.getValue())
+        return {};
+    auto sub = shl.getAmount().getDefiningOp<IntSubOp>();
+    Value word = lowWordInput(shr.getValue().getDefiningOp<IntAndOp>());
+    if (!word || !sub || !intConstant(sub.getLhs(), 32) || sub.getRhs() != shr.getAmount())
+        return {};
+
+    Location loc = op.getLoc();
+    auto i32 = rewriter.getI32Type();
+    Value x = arith::TruncIOp::create(rewriter, loc, i32, rewriter.getRemappedValue(word));
+    Value k = arith::TruncIOp::create(rewriter, loc, i32, rewriter.getRemappedValue(shr.getAmount()));
+    Value c = arith::AndIOp::create(rewriter, loc, k, arith::ConstantIntOp::create(rewriter, loc, 63, 32));
+    Value valid = arith::CmpIOp::create(rewriter, loc, arith::CmpIPredicate::ule, c,
+                                        arith::ConstantIntOp::create(rewriter, loc, 32, 32));
+    Value rotated = LLVM::FshrOp::create(rewriter, loc, x, x, c);
+    Value result = arith::SelectOp::create(rewriter, loc, valid, rotated,
+                                          arith::ConstantIntOp::create(rewriter, loc, 0, 32));
+    return arith::ExtUIOp::create(rewriter, loc, rewriter.getI64Type(), result);
+}
+
 /**
- * Lowers `Bitwise.and` to `arith.andi`.
+ * Lowers `Bitwise.and` to `arith.andi` or the end of a masked rotation.
  */
 struct IntAndOpLowering : public OpConversionPattern<IntAndOp> {
     using OpConversionPattern::OpConversionPattern;
@@ -1379,7 +1432,10 @@ struct IntAndOpLowering : public OpConversionPattern<IntAndOp> {
     LogicalResult
     matchAndRewrite(IntAndOp op, OpAdaptor adaptor,
                     ConversionPatternRewriter &rewriter) const override {
-        rewriter.replaceOpWithNewOp<arith::AndIOp>(op, adaptor.getLhs(), adaptor.getRhs());
+        if (Value rotation = rotateLowWord(op, rewriter))
+            rewriter.replaceOp(op, rotation);
+        else
+            rewriter.replaceOpWithNewOp<arith::AndIOp>(op, adaptor.getLhs(), adaptor.getRhs());
         return success();
     }
 };
