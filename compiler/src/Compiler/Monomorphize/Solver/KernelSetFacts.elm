@@ -847,6 +847,16 @@ facts =
                 { scope = Transports
                 }
           )
+        , ( ( "Eco", "FNV", "sha256" )
+          , TypeFaithful
+                { scope = Inert
+                }
+          )
+        , ( ( "Eco", "FNV", "sha256Hex" )
+          , TypeFaithful
+                { scope = Inert
+                }
+          )
         , ( ( "Elm", "File", "mime" )
           , TypeFaithful
                 { scope = Inert

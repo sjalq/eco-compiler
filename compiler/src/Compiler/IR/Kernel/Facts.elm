@@ -567,6 +567,24 @@ rows =
             , evidence = "system-kernel-cpp/src/eco-system/FNV/FNVExports.cpp:44-48"
         }
       )
+    , ( ( "Eco", "FNV", "sha256" )
+        -- Hash.sha256: reads the Bytes payload into a 32-byte digest and
+        -- allocates one 32-byte ByteBuffer.
+      , { auditedPure
+            | params = [ PBorrowed ]
+            , gcAlloc = GcFixed 1
+            , evidence = "system-kernel-cpp/src/eco-system/FNV/Sha256Exports.cpp:Eco_Kernel_FNV_sha256"
+        }
+      )
+    , ( ( "Eco", "FNV", "sha256Hex" )
+        -- Hash.sha256Hex: reads the Bytes payload into a 32-byte digest and
+        -- allocates one 64-character lowercase hex String.
+      , { auditedPure
+            | params = [ PBorrowed ]
+            , gcAlloc = GcFixed 1
+            , evidence = "system-kernel-cpp/src/eco-system/FNV/Sha256Exports.cpp:Eco_Kernel_FNV_sha256Hex"
+        }
+      )
     , ( ( "Eco", "Dynamic", "isSupported" )
         -- Dynamic.isSupported: the True constant (plans/dynamic.md).
       , { auditedPure

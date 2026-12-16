@@ -1,4 +1,4 @@
-module Hash exposing (Hashed, hashed, value)
+module Hash exposing (Hashed, hashed, value, sha256, sha256Hex)
 
 {-| Values that carry their hash.
 
@@ -15,10 +15,11 @@ The hash reads every unit of a `String` and every byte of `Bytes`, but only a bo
 structure (256 elements, entries or fields in all, and 16 levels of nesting); a `Hashed` part counts as
 its stored hash, so a structure built from `Hashed` parts is told apart by them however deep it is.
 
-@docs Hashed, hashed, value
+@docs Hashed, hashed, value, sha256, sha256Hex
 
 -}
 
+import Bytes exposing (Bytes)
 import Eco.Kernel.FNV
 
 
@@ -45,3 +46,17 @@ hashed =
 value : Hashed a -> a
 value =
     Eco.Kernel.FNV.value
+
+
+{-| Compute the 32-byte FIPS 180-4 SHA-256 digest of `bytes`.
+-}
+sha256 : Bytes -> Bytes
+sha256 =
+    Eco.Kernel.FNV.sha256
+
+
+{-| Compute the 64-character lowercase hexadecimal FIPS 180-4 SHA-256 digest of `bytes`.
+-}
+sha256Hex : Bytes -> String
+sha256Hex =
+    Eco.Kernel.FNV.sha256Hex

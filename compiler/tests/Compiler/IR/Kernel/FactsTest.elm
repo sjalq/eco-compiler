@@ -152,7 +152,7 @@ suite =
                     ]
                     ()
         , Test.test "7. the table has the expected size and no duplicate keys" <|
-            \_ -> Expect.equal ( 100, 100 ) ( List.length KF.rows, List.length (uniqueKeys KF.rows) )
+            \_ -> Expect.equal ( 102, 102 ) ( List.length KF.rows, List.length (uniqueKeys KF.rows) )
         , Test.test "8. the kernel prefix is part of the key (SD-16)" <|
             \_ ->
                 Expect.all
@@ -289,6 +289,8 @@ wave3BorrowAdditions =
     , ( "Eco", "JsonAuto", "fromDynamic" )
     , ( "Eco", "FNV", "hash" )
     , ( "Eco", "FNV", "hashed" )
+    , ( "Eco", "FNV", "sha256" )
+    , ( "Eco", "FNV", "sha256Hex" )
     , ( "Eco", "FNV", "value" )
     , ( "Elm", "Basics", "not" )
     , ( "Elm", "Basics", "add" )

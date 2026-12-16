@@ -307,3 +307,5 @@ Elm.Utils.lt,elm-kernel-cpp/src/core/Utils.cpp,19806e69768187064b0da719b36eceb26
 Elm.Utils.lt,elm-kernel-cpp/src/core/UtilsExports.cpp,5f6d9858e0bc4caeed363ff8d3d10f1a3d475b373352f9fdcf643a8cc2fd6b0d,2026-12-08T15:41:56
 Elm.Utils.notEqual,elm-kernel-cpp/src/core/Utils.cpp,19806e69768187064b0da719b36eceb26452c2a63a9e2f67b95ce5dd860bfa96,2026-12-08T15:41:56
 Elm.Utils.notEqual,elm-kernel-cpp/src/core/UtilsExports.cpp,5f6d9858e0bc4caeed363ff8d3d10f1a3d475b373352f9fdcf643a8cc2fd6b0d,2026-12-08T15:41:56
+Eco.FNV.sha256,system-kernel-cpp/src/eco-system/FNV/Sha256Exports.cpp,23fe41a7240225371cd766c0313658a8598ca275cd5d2c173d3285eb4943dc39,2026-12-16T09:00:00
+Eco.FNV.sha256Hex,system-kernel-cpp/src/eco-system/FNV/Sha256Exports.cpp,23fe41a7240225371cd766c0313658a8598ca275cd5d2c173d3285eb4943dc39,2026-12-16T09:00:00

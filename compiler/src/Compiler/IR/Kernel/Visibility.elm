@@ -315,7 +315,7 @@ transparentKernels =
     , -- File: elm-kernel-cpp/src/file/FileExports.cpp
       ( "File", [ "decoder", "download", "downloadUrl", "lastModified", "makeBytesSafeForInternetExplorer", "mime", "name", "size", "toBytes", "toString", "toUrl", "uploadOne", "uploadOneOrMore" ] )
     , -- FileSystem: system-kernel-cpp/src/eco-system/FileSystem/FileSystemExports.cpp
-      ( "FileSystem", [ "access", "chmod", "chown", "close", "copyFile", "currentWorkingDirectory", "devNull", "fchmod", "fchown", "fdatasync", "fstat", "fsync", "ftruncate", "futimes", "homeDirectory", "link", "listDirectory", "makeDirectory", "makeTempDirectory", "open", "readFileStream", "readLink", "realpath", "remove", "rename", "stat", "symlink", "tmpDirectory", "truncate", "unlink", "utimes", "writeFileStream" ] )
+      ( "FileSystem", [ "access", "chmod", "chown", "close", "copyFile", "currentWorkingDirectory", "devNull", "fchmod", "fchown", "fdatasync", "fstat", "fsync", "ftruncate", "futimes", "homeDirectory", "link", "listDirectory", "makeDirectory", "makeTempDirectory", "open", "readFileStream", "readLink", "realpath", "remove", "rename", "stat", "symlink", "syncDirectories", "tmpDirectory", "truncate", "unlink", "utimes", "writeFileStream" ] )
     , -- GC: eco-kernel-cpp/src/eco-kernel/GCExports.cpp
       ( "GC", [ "majorGC", "minorGC" ] )
     , -- Hash: eco-kernel-cpp/src/eco-kernel/HashExports.cpp
@@ -345,7 +345,7 @@ transparentKernels =
     , -- String: elm-kernel-cpp/src/core/StringExports.cpp
       ( "String", [ "all", "any", "append", "cons", "contains", "endsWith", "filter", "foldl", "foldr", "fromList", "fromNumber", "indexes", "join", "length", "lines", "map", "reverse", "slice", "split", "startsWith", "toLower", "toUpper", "trim", "trimLeft", "trimRight", "words" ] )
     , -- System: system-kernel-cpp/src/eco-system/System/SystemExports.cpp
-      ( "System", [ "environment", "environmentNow", "exitWithCode", "getEnvironmentVariables", "rearmEmptyEventLoop", "setExitCode" ] )
+      ( "System", [ "environment", "environmentNow", "exitWithCode", "getEnvironmentVariables", "processIdentity", "rearmEmptyEventLoop", "setExitCode" ] )
     , -- Terminal: system-kernel-cpp/src/eco-system/Terminal/TerminalExports.cpp
       ( "Terminal", [ "isTerminal", "setStdInRawMode", "setTitle" ] )
     , -- Tls: system-kernel-cpp/src/eco-system/Tls/TlsExports.cpp
@@ -388,7 +388,7 @@ inspectingKernels =
     , -- Dom: system-kernel-cpp/src/eco-system/Dom/DomExports.cpp
       List.map (\n -> ( ( "Dom", n ), Inspects [ ( "elm/core:Maybe", "Maybe" ), ( "elm/json:Json.Encode", "Value" ), ( "elm/virtual-dom:VirtualDom", "Attribute" ), ( "elm/virtual-dom:VirtualDom", "Node" ) ] )) [ "toString" ]
     , -- FileSystem: system-kernel-cpp/src/eco-system/FileSystem/FileSystemExports.cpp
-      List.map (\n -> ( ( "FileSystem", n ), Inspects [ ( "elm/bytes:Bytes", "Bytes" ) ] )) [ "appendFile", "readFile", "readFromOffset", "writeFile", "writeFromOffset" ]
+      List.map (\n -> ( ( "FileSystem", n ), Inspects [ ( "elm/bytes:Bytes", "Bytes" ) ] )) [ "appendFile", "readFile", "readFromOffset", "writeFile", "writeFileWith", "writeFromOffset" ]
     , -- Http: elm-kernel-cpp/src/http/HttpExports.cpp
       List.map (\n -> ( ( "Http", n ), Inspects [ ( "elm/core:Dict", "Dict" ), ( "elm/core:Maybe", "Maybe" ), ( "elm/core:Platform", "Task" ), ( "elm/http:Http", "Body" ), ( "elm/http:Http", "Expect" ), ( "elm/http:Http", "Header" ), ( "elm/http:Http", "Part" ), ( "elm/http:Http", "Progress" ), ( "elm/http:Http", "Resolver" ), ( "elm/http:Http", "Response" ) ] )) [ "toTask" ]
     , -- Http: elm-kernel-cpp/src/http/HttpExports.cpp
@@ -429,6 +429,8 @@ inspectingKernels =
     , -- FNV: system-kernel-cpp/src/eco-system/FNV/FNVExports.cpp builds and reads Hash.Hashed (HEAP_089);
       -- its value is a type-variable value only moved.
       List.map (\n -> ( ( "FNV", n ), Inspects [ ( "eco/system:Hash", "Hashed" ) ] )) [ "hashed", "value" ]
+    , -- FNV: system-kernel-cpp/src/eco-system/FNV/Sha256Exports.cpp hashes Bytes into 32-byte Bytes or hex String.
+      List.map (\n -> ( ( "FNV", n ), Inspects [ ( "elm/bytes:Bytes", "Bytes" ) ] )) [ "sha256", "sha256Hex" ]
     , -- Json: elm-kernel-cpp/src/json/JsonExports.cpp
       List.map (\n -> ( ( "Json", n ), Inspects [ ( "elm/core:Array", "Array" ), ( "elm/core:Array", "Node" ), ( "elm/core:Elm.JsArray", "JsArray" ), ( "elm/core:Result", "Result" ), ( "elm/json:Json.Decode", "Decoder" ), ( "elm/json:Json.Decode", "Error" ), ( "elm/json:Json.Encode", "Value" ) ] )) [ "run", "runOnString" ]
     , -- Json: elm-kernel-cpp/src/json/JsonExports.cpp

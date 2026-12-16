@@ -324,7 +324,12 @@ target_link_libraries(EcoSystem_Dom PRIVATE ElmKernel_VirtualDom)
 # elm-kernel-cpp's headers. Their trie nodes are elm/core JsArrays, through elm/core's own JsArray
 # kernel (plans/retire-jsarray2.md).
 eco_system_module(FNV          POSIX
-    src/eco-system/FNV/FNVExports.cpp)
+    src/eco-system/FNV/FNVExports.cpp
+    src/eco-system/FNV/Sha256Exports.cpp)
+if(NOT WIN32)
+    find_package(OpenSSL REQUIRED)
+    target_link_libraries(EcoSystem_FNV PRIVATE OpenSSL::Crypto)
+endif()
 # Bitmap counts set bits for SeqDict's trie (BitmapExports.cpp); the compiler makes most calls intrinsics.
 eco_system_module(Bitmap       POSIX
     src/eco-system/Bitmap/BitmapExports.cpp)

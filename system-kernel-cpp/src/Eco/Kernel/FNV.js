@@ -42,6 +42,17 @@ function _FNV_value(hashed) {
     return hashed.b;
 }
 
+function _FNV_sha256(bytes) {
+    var view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    var digest = require('crypto').createHash('sha256').update(view).digest();
+    return new DataView(digest.buffer, digest.byteOffset, digest.byteLength);
+}
+
+function _FNV_sha256Hex(bytes) {
+    var view = new Uint8Array(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    return require('crypto').createHash('sha256').update(view).digest('hex');
+}
+
 function _FNV_isHashed(value) {
     return typeof value === 'object' && value !== null && value.$ === 'Hashed_elm_builtin';
 }
