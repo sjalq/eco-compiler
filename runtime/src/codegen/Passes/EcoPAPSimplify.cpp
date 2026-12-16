@@ -26,6 +26,10 @@
 // the closure op they build from its operands' SSA types, and keep it within the closure size limits of
 // `PapCreateOp::verify` and `PapExtendOp::verify`, since nothing guarantees the verifier runs after this pass.
 //
+// After the local patterns, `forwardKernelCaptures` handles a partial kernel application passed to a private
+// evaluator as a capture. The evaluator can call the kernel directly when its one creator supplies a known
+// partial and all uses of that parameter saturate it.
+//
 //===----------------------------------------------------------------------===//
 
 #include "mlir/Pass/Pass.h"
@@ -35,10 +39,12 @@
 #include "mlir/Dialect/Func/IR/FuncOps.h"
 #include "mlir/Dialect/LLVMIR/LLVMDialect.h"
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
+#include "llvm/ADT/DenseMap.h"
 
 #include "../EcoDialect.h"
 #include "../EcoOps.h"
 #include "../Passes.h"
+#include "EcoSymbolGraph.h"
 
 using namespace mlir;
 using namespace eco;
@@ -430,8 +436,104 @@ struct DeadPapExtendPattern : public OpRewritePattern<PapExtendOp> {
     }
 };
 
+// Look through a single-field wrapper, such as Bytes.Decode.Decoder, whether
+// the wrapper is on the heap or is an SSA aggregate. A field may change
+// representation at the heap boundary, so require its exact SSA type.
+static PapCreateOp capturedPartial(Value capture) {
+    if (auto project = capture.getDefiningOp<CustomProjectOp>()) {
+        if (project.getFieldIndex() != 0)
+            return {};
+        Operation *def = project.getContainer().getDefiningOp();
+        if (!isa_and_nonnull<CustomConstructOp, CustomMakeOp>(def) ||
+            def->getNumOperands() != 1 || def->getOperand(0).getType() != capture.getType())
+            return {};
+        capture = def->getOperand(0);
+    }
+    auto partial = capture.getDefiningOp<PapCreateOp>();
+    if (!partial || partial->hasAttr("self_capture_indices") || partial.getCaptured().size() != 1 ||
+        partial.getCaptured().front().getType() != capture.getType())
+        return {};
+    return partial;
+}
+
+// If a private evaluator receives (kernel x) in a boxed capture slot and
+// only uses it as (kernel x) a b, store x in the same slot and call
+// kernel x a b. The expression for x is still evaluated once at creation.
+// No signature, slot kind, or evaluation order changes. In particular the
+// kernel still performs its own bounds checks and reports decoder failure.
+static void forwardKernelCaptures(ModuleOp module, SymbolTable &symbols) {
+    struct Candidate {
+        PapCreateOp create;
+        unsigned index;
+        PapCreateOp partial;
+    };
+    SmallVector<Candidate> candidates;
+    module.walk([&](PapCreateOp create) {
+        if (create->hasAttr("self_capture_indices") || !create.get_fastEvaluatorAttr())
+            return;
+        for (auto [index, capture] : llvm::enumerate(create.getCaptured()))
+            if (auto partial = capturedPartial(capture))
+                candidates.push_back({create, static_cast<unsigned>(index), partial});
+    });
+    if (candidates.empty())
+        return;
+
+    // Both function and _fast_evaluator may name the evaluator on one
+    // create. Any other user, including a direct call, rules it out.
+    // Use the shared walker so references in op properties count too.
+    DenseMap<StringAttr, Operation *> owners;
+    module.walk([&](Operation *op) {
+        symgraph::forEachSymbolRef(op, [&](SymbolRefAttr ref, bool) {
+            auto [it, inserted] = owners.try_emplace(ref.getRootReference(), op);
+            if (!inserted && it->second != op)
+                it->second = nullptr;
+        });
+    });
+    for (auto [create, index, partial] : candidates) {
+        if (owners.lookup(create.getFunctionAttr().getAttr()) != create.getOperation())
+            continue;
+        auto fn = symbols.lookup<func::FuncOp>(create.getFunction());
+        auto kernel = symbols.lookup<func::FuncOp>(partial.getFunction());
+        // The emitter gives kernel declarations placeholder bodies. The
+        // is_kernel attribute identifies them, independently of the body.
+        if (!fn || !fn.isPrivate() || fn.isExternal() || fn->hasAttr("is_kernel") ||
+            fn.getNumArguments() != create.getArity() || index >= fn.getNumArguments() ||
+            !kernel || kernel->getAttr("is_kernel") != BoolAttr::get(module.getContext(), true) ||
+            kernel.getNumArguments() < 2 ||
+            kernel.getNumArguments() != partial.getArity() || kernel.getNumResults() != 1)
+            continue;
+        BlockArgument param = fn.getArgument(index);
+        FunctionType type = kernel.getFunctionType();
+        if (param.use_empty() || param.getType() != partial.getResult().getType() ||
+            type.getInput(0) != param.getType())
+            continue;
+
+        // A generic apply also qualifies: the identity of this particular
+        // closure proves both its arity and its argument and result types.
+        if (!llvm::all_of(param.getUses(), [&](OpOperand &use) {
+                auto call = dyn_cast<PapExtendOp>(use.getOwner());
+                return call && use.getOperandNumber() == 0 &&
+                       llvm::equal(call.getNewargs().getTypes(), type.getInputs().drop_front()) &&
+                       call.getResult().getType() == type.getResult(0);
+            }))
+            continue;
+
+        create->setOperand(index, partial.getCaptured().front());
+        for (Operation *user : llvm::make_early_inc_range(param.getUsers())) {
+            auto call = cast<PapExtendOp>(user);
+            OpBuilder b(call);
+            SmallVector<Value> args{param};
+            llvm::append_range(args, call.getNewargs());
+            auto direct = CallOp::create(b, call.getLoc(), type.getResults(), args,
+                                         partial.getFunctionAttr(), nullptr, nullptr);
+            call->replaceAllUsesWith(direct->getResults());
+            call.erase();
+        }
+    }
+}
+
 /**
- * The module pass `eco-pap-simplify`, which applies the five patterns above greedily.
+ * The module pass `eco-pap-simplify`, which applies the five local patterns and then forwards captures.
  */
 struct EcoPAPSimplifyPass
     : public PassWrapper<EcoPAPSimplifyPass, OperationPass<ModuleOp>> {
@@ -467,8 +569,11 @@ struct EcoPAPSimplifyPass
         if (seeds.empty())
             return;
 
-        if (failed(applyOpPatternsGreedily(seeds, frozen)))
+        if (failed(applyOpPatternsGreedily(seeds, frozen))) {
             signalPassFailure();
+            return;
+        }
+        forwardKernelCaptures(module, symTable);
     }
 };
 
