@@ -1,6 +1,8 @@
 effect module System where { command = MyCmd, subscription = MySub } exposing
     ( program, simpleProgram
-    , Environment, environment, environmentVariables, ProcessIdentity, processIdentity, Platform(..), CpuArchitecture(..)
+    , Environment, environment, environmentVariables
+    , ProcessIdentity, ProcessStart, processStartToString, processStartFromString, processIdentity, processIdentityForPid
+    , Platform(..), CpuArchitecture(..)
     , exit, exitWithCode, exitWithCodeTask, setExitCode
     , onEmptyEventLoop, rearmEmptyEventLoop, onSignalInterrupt, onSignalTerminate
     )
@@ -74,7 +76,12 @@ as a `Platform.worker` with other flags, gets the same environment from the task
 
 # Environment information
 
-@docs Environment, environment, environmentVariables, ProcessIdentity, processIdentity, Platform, CpuArchitecture
+@docs Environment, environment, environmentVariables, Platform, CpuArchitecture
+
+
+# Process identity
+
+@docs ProcessIdentity, ProcessStart, processStartToString, processStartFromString, processIdentity, processIdentityForPid
 
 
 # Exit
@@ -286,17 +293,61 @@ environmentVariables =
         |> Task.mapError never
 
 
-{-| Identity of the running OS process: its numeric process ID and, where the operating system
-provides one, a stable start-time token (`startTime`) that distinguishes a live process from a
-later process reusing the same PID.
+{-| An opaque operating-system token identifying when a process started, used together with its
+process ID to distinguish a live process from a later one reusing the same PID.
+
+Two `ProcessStart` values can be compared directly with `==`. Use
+[`processStartToString`](#processStartToString) and
+[`processStartFromString`](#processStartFromString) to persist or read a token (for example in a
+lock file); do not parse its text, whose format depends on the operating system.
+
+-}
+type ProcessStart
+    = ProcessStart String
+
+
+{-| Returns the serialized text of a [`ProcessStart`](#ProcessStart) token, suitable for storing in
+a file and reading back later with [`processStartFromString`](#processStartFromString).
+-}
+processStartToString : ProcessStart -> String
+processStartToString (ProcessStart token) =
+    token
+
+
+{-| Reads a [`ProcessStart`](#ProcessStart) token from text previously produced by
+[`processStartToString`](#processStartToString). Trims surrounding whitespace and returns `Nothing`
+for an empty or whitespace-only string.
+-}
+processStartFromString : String -> Maybe ProcessStart
+processStartFromString raw =
+    let
+        trimmed =
+            String.trim raw
+    in
+    if String.isEmpty trimmed then
+        Nothing
+
+    else
+        Just (ProcessStart trimmed)
+
+
+{-| Identity of an OS process: its numeric process ID and, where the operating system makes one
+available, an opaque [`ProcessStart`](#ProcessStart) token that distinguishes a live process from
+a later process reusing the same PID.
 -}
 type alias ProcessIdentity =
     { pid : Int
-    , startTime : Maybe String
+    , startTime : Maybe ProcessStart
     }
 
 
-{-| Reads the current OS process ID and start-time token without spawning a child process.
+{-| Reads the current OS process ID and, where available, its start-time token without spawning a
+child process on the native backend.
+
+On macOS and Linux, `startTime` is `Just` a [`ProcessStart`](#ProcessStart) token equal to what
+[`processIdentityForPid`](#processIdentityForPid) reports for the same process. On Windows and
+other platforms where no start token is read, `startTime` is `Nothing`.
+
 -}
 processIdentity : Task x ProcessIdentity
 processIdentity =
@@ -304,15 +355,45 @@ processIdentity =
         |> Task.map
             (\( pid, rawStart ) ->
                 { pid = pid
-                , startTime =
-                    if String.isEmpty rawStart then
-                        Nothing
-
-                    else
-                        Just rawStart
+                , startTime = processStartFromString rawStart
                 }
             )
         |> Task.mapError never
+
+
+{-| Probes the OS process with the given numeric process ID and returns its
+[`ProcessIdentity`](#ProcessIdentity) if a live process has that PID, or `Nothing` if no such
+process exists.
+
+A non-positive `pid` (`pid <= 0`) always succeeds with `Nothing` without probing the operating
+system.
+
+When the process is alive and its start time can be read (macOS and Linux), `startTime` is `Just` a
+[`ProcessStart`](#ProcessStart) token equal to what [`processIdentity`](#processIdentity) returns
+inside that process. When the process is alive but its start time cannot be read (for example due
+to permissions, or on Windows and other platforms), the task succeeds with
+`Just { pid = pid, startTime = Nothing }` rather than reporting the process as gone.
+
+-}
+processIdentityForPid : Int -> Task x (Maybe ProcessIdentity)
+processIdentityForPid pid =
+    if pid <= 0 then
+        Task.succeed Nothing
+
+    else
+        kProcessIdentityForPid pid
+            |> Task.map
+                (\( foundPid, rawStart ) ->
+                    if foundPid <= 0 then
+                        Nothing
+
+                    else
+                        Just
+                            { pid = foundPid
+                            , startTime = processStartFromString rawStart
+                            }
+                )
+            |> Task.mapError never
 
 
 {-| The flags decoder of every program whose flags are an [`Environment`](#Environment).
@@ -810,6 +891,14 @@ kGetEnvironmentVariables =
 kProcessIdentity : Task Never ( Int, String )
 kProcessIdentity =
     Eco.Kernel.System.processIdentity
+
+
+{-| A task that probes an OS process ID, succeeding with `( pid, startToken )` if the process is
+alive (with an empty `startToken` when unavailable) or `( 0, "" )` if no such process exists.
+-}
+kProcessIdentityForPid : Int -> Task Never ( Int, String )
+kProcessIdentityForPid =
+    Eco.Kernel.System.processIdentityForPid
 
 
 {-| Makes a task that ends the process at once with the given code. Natively, when the program

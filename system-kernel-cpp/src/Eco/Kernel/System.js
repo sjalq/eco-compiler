@@ -88,32 +88,162 @@ var _System_getEnvironmentVariables = __Scheduler_binding(function(callback)
 	callback(__Scheduler_succeed(__List_fromArray(pairs)));
 });
 
-// processIdentity : Task Never ( Int, String )
-var _System_processIdentity = __Scheduler_binding(function(callback)
+var _System_selfStartToken = null;
+
+function _System_parseLinuxProcStatStart(pidStr)
 {
-	var start = '';
-	if (process.platform === 'linux')
+	try
 	{
+		var line = require('fs').readFileSync('/proc/' + pidStr + '/stat', 'utf8');
+		var rparen = line.lastIndexOf(')');
+		if (rparen >= 0)
+		{
+			var fields = line.slice(rparen + 1).trim().split(/\s+/);
+			if (fields.length >= 20 && fields[19])
+			{
+				return 'ticks:' + fields[19];
+			}
+		}
+	}
+	catch (e)
+	{
+	}
+	return '';
+}
+
+function _System_pidAlive(pid)
+{
+	try
+	{
+		process.kill(pid, 0);
+		return true;
+	}
+	catch (e)
+	{
+		return Boolean(e && e.code === 'EPERM');
+	}
+}
+
+function _System_darwinStartTime(pid, done)
+{
+	var cancelled = false;
+	var child = null;
+	try
+	{
+		child = require('child_process').execFile(
+			'/bin/ps',
+			['-o', 'lstart=', '-p', String(pid)],
+			{ env: { LC_ALL: 'C', TZ: 'UTC' }, encoding: 'utf8' },
+			function(err, stdout)
+			{
+				if (cancelled)
+				{
+					return;
+				}
+				var token = (!err && typeof stdout === 'string') ? stdout.trim() : '';
+				done(token);
+			}
+		);
+	}
+	catch (e)
+	{
+		done('');
+		return undefined;
+	}
+	return function()
+	{
+		cancelled = true;
 		try
 		{
-			var line = require('fs').readFileSync('/proc/self/stat', 'utf8');
-			var rparen = line.lastIndexOf(')');
-			if (rparen >= 0)
+			if (child)
 			{
-				var fields = line.slice(rparen + 1).trim().split(/\s+/);
-				if (fields.length >= 20 && fields[19])
-				{
-					start = 'ticks:' + fields[19];
-				}
+				child.kill();
 			}
 		}
 		catch (e)
 		{
-			start = '';
 		}
+	};
+}
+
+// processIdentity : Task Never ( Int, String )
+var _System_processIdentity = __Scheduler_binding(function(callback)
+{
+	if (process.platform === 'linux')
+	{
+		callback(__Scheduler_succeed(__Utils_Tuple2(process.pid, _System_parseLinuxProcStatStart('self'))));
+		return;
 	}
-	callback(__Scheduler_succeed(__Utils_Tuple2(process.pid, start)));
+	if (process.platform === 'darwin')
+	{
+		if (_System_selfStartToken !== null)
+		{
+			callback(__Scheduler_succeed(__Utils_Tuple2(process.pid, _System_selfStartToken)));
+			return;
+		}
+		return _System_darwinStartTime(process.pid, function(token)
+		{
+			if (token)
+			{
+				_System_selfStartToken = token;
+			}
+			callback(__Scheduler_succeed(__Utils_Tuple2(process.pid, token)));
+		});
+	}
+	callback(__Scheduler_succeed(__Utils_Tuple2(process.pid, '')));
 });
+
+// processIdentityForPid : Int -> Task Never ( Int, String )
+var _System_processIdentityForPid = function(pid)
+{
+	return __Scheduler_binding(function(callback)
+	{
+		var maxPid = process.platform === 'win32' ? 4294967295 : 2147483647;
+		if (typeof pid !== 'number' || !Number.isInteger(pid) || pid <= 0 || pid > maxPid)
+		{
+			callback(__Scheduler_succeed(__Utils_Tuple2(0, '')));
+			return;
+		}
+		if (process.platform === 'linux')
+		{
+			var start = _System_parseLinuxProcStatStart(String(pid));
+			if (start)
+			{
+				callback(__Scheduler_succeed(__Utils_Tuple2(pid, start)));
+				return;
+			}
+			callback(__Scheduler_succeed(__Utils_Tuple2(_System_pidAlive(pid) ? pid : 0, '')));
+			return;
+		}
+		if (process.platform === 'darwin')
+		{
+			if (pid === process.pid && _System_selfStartToken !== null)
+			{
+				callback(__Scheduler_succeed(__Utils_Tuple2(pid, _System_selfStartToken)));
+				return;
+			}
+			if (!_System_pidAlive(pid))
+			{
+				callback(__Scheduler_succeed(__Utils_Tuple2(0, '')));
+				return;
+			}
+			return _System_darwinStartTime(pid, function(token)
+			{
+				if (token)
+				{
+					if (pid === process.pid)
+					{
+						_System_selfStartToken = token;
+					}
+					callback(__Scheduler_succeed(__Utils_Tuple2(pid, token)));
+					return;
+				}
+				callback(__Scheduler_succeed(__Utils_Tuple2(_System_pidAlive(pid) ? pid : 0, '')));
+			});
+		}
+		callback(__Scheduler_succeed(__Utils_Tuple2(_System_pidAlive(pid) ? pid : 0, '')));
+	});
+};
 
 // exitWithCode : Int -> Task Never () — ends the process at once (§3.7); pending IO is not
 // waited for.

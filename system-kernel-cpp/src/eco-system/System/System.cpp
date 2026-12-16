@@ -13,17 +13,26 @@
 #include "eco-system/Stream/StreamTable.hpp"
 #include "allocator/RuntimeExports.h"
 
+#include <cerrno>
 #include <chrono>
 #include <climits>
 #include <cstdio>
 #include <cstdlib>
 #include <fstream>
 #include <iterator>
+#include <limits>
 #include <string>
 #include <utility>
 #include <vector>
 
 #if defined(_WIN32)
+#ifndef WIN32_LEAN_AND_MEAN
+#define WIN32_LEAN_AND_MEAN
+#endif
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
 #include "platform/PlatformPaths.hpp"
 #include <process.h>
 #endif
@@ -33,8 +42,10 @@
 #include <libproc.h>
 #include <mach-o/dyld.h>
 #include <sys/param.h>
+#include <sys/sysctl.h>
 #endif
 #if !defined(_WIN32)
+#include <csignal>
 #include <unistd.h>
 #endif
 
@@ -163,62 +174,150 @@ char** environment() {
 #endif
 }
 
+#if defined(__APPLE__)
+// Formats `sec` in C/UTC locale matching `LC_ALL=C TZ=UTC /bin/ps -o lstart=`.
+std::string formatUtcLstart(time_t sec) {
+    struct tm tm;
+    if (!::gmtime_r(&sec, &tm) || tm.tm_wday < 0 || tm.tm_wday >= 7 || tm.tm_mon < 0 || tm.tm_mon >= 12) {
+        return {};
+    }
+    static constexpr const char* kWeekdays[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
+    static constexpr const char* kMonths[12] = {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+    };
+    char buf[64];
+    int n = std::snprintf(buf, sizeof(buf), "%s %s %2d %02d:%02d:%02d %04d",
+                          kWeekdays[tm.tm_wday], kMonths[tm.tm_mon], tm.tm_mday,
+                          tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_year + 1900);
+    if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) {
+        return std::string(buf, static_cast<size_t>(n));
+    }
+    return {};
+}
+
+// Queries a macOS process's start token without allocating on the Elm heap. Sets `exists` to whether
+// a live process with `pid` exists (returning an empty token if it exists but its start time cannot be read).
+std::string darwinProcessStart(pid_t pid, bool& exists) {
+    // Try sysctl KERN_PROC_PID first: reads BSD kinfo_proc without task-port restrictions
+    // (works for own process, children, and root-owned processes like PID 1, matching /bin/ps).
+    int mib[4] = {CTL_KERN, KERN_PROC, KERN_PROC_PID, pid};
+    struct kinfo_proc kp {};
+    size_t sz = sizeof(kp);
+    if (::sysctl(mib, 4, &kp, &sz, nullptr, 0) == 0 && sz == sizeof(kp)) {
+        exists = true;
+        return formatUtcLstart(kp.kp_proc.p_starttime.tv_sec);
+    }
+    // Fall back to proc_pidinfo if sysctl did not return an entry.
+    struct proc_bsdinfo info {};
+    if (::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == static_cast<int>(sizeof(info))) {
+        exists = true;
+        return formatUtcLstart(static_cast<time_t>(info.pbi_start_tvsec));
+    }
+    // Confirm liveness with kill(pid, 0) so an EPERM-restricted live process is not misclassified as dead.
+    if (::kill(pid, 0) == 0 || errno == EPERM) {
+        exists = true;
+        return {};
+    }
+    exists = false;
+    return {};
+}
+#elif defined(__linux__)
+// Reads `"ticks:<field22>"` from a Linux `/proc/<pid>/stat` file, or `""` if unreadable or malformed.
+std::string parseLinuxProcStatStart(const std::string& path) {
+    std::ifstream in(path, std::ios::binary);
+    if (!in) return {};
+    std::string line((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    size_t rparen = line.rfind(')');
+    if (rparen == std::string::npos) return {};
+    size_t pos = rparen + 1;
+    // Field 3 (state) is the first token after ')'; field 22 (starttime) is the 20th token after ')'.
+    int token = 0;
+    while (pos < line.size()) {
+        while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t' || line[pos] == '\n' || line[pos] == '\r'))
+            ++pos;
+        if (pos >= line.size()) break;
+        size_t end = pos;
+        while (end < line.size() && line[end] != ' ' && line[end] != '\t' && line[end] != '\n' && line[end] != '\r')
+            ++end;
+        ++token;
+        if (token == 20) {
+            return "ticks:" + line.substr(pos, end - pos);
+        }
+        pos = end;
+    }
+    return {};
+}
+#endif
+
 // Returns `( pid, startTime )` for the current OS process without allocating on the Elm heap.
 // On macOS, `startTime` is formatted in C/UTC locale matching `LC_ALL=C TZ=UTC ps -o lstart=`.
 // On Linux, `startTime` is `"ticks:<field22>"` from `/proc/self/stat`. Elsewhere `startTime` is `""`.
 std::pair<int64_t, std::string> currentProcessIdentity() {
 #if defined(__APPLE__)
     pid_t pid = ::getpid();
-    std::string start;
-    struct proc_bsdinfo info;
-    if (::proc_pidinfo(pid, PROC_PIDTBSDINFO, 0, &info, sizeof(info)) == static_cast<int>(sizeof(info))) {
-        time_t sec = static_cast<time_t>(info.pbi_start_tvsec);
-        struct tm tm;
-        if (::gmtime_r(&sec, &tm) && tm.tm_wday >= 0 && tm.tm_wday < 7 && tm.tm_mon >= 0 && tm.tm_mon < 12) {
-            static constexpr const char* kWeekdays[7] = {"Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"};
-            static constexpr const char* kMonths[12] = {
-                "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
-            };
-            char buf[64];
-            int n = std::snprintf(buf, sizeof(buf), "%s %s %2d %02d:%02d:%02d %04d",
-                                  kWeekdays[tm.tm_wday], kMonths[tm.tm_mon], tm.tm_mday,
-                                  tm.tm_hour, tm.tm_min, tm.tm_sec, tm.tm_year + 1900);
-            if (n > 0 && static_cast<size_t>(n) < sizeof(buf)) {
-                start.assign(buf, static_cast<size_t>(n));
-            }
-        }
-    }
+    bool exists = true;
+    std::string start = darwinProcessStart(pid, exists);
     return {static_cast<int64_t>(pid), std::move(start)};
 #elif defined(__linux__)
     pid_t pid = ::getpid();
-    std::string start;
-    std::ifstream in("/proc/self/stat", std::ios::binary);
-    std::string line((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-    size_t rparen = line.rfind(')');
-    if (rparen != std::string::npos) {
-        size_t pos = rparen + 1;
-        // Field 3 (state) is the first token after ')'; field 22 (starttime) is the 20th token after ')'.
-        int token = 0;
-        while (pos < line.size()) {
-            while (pos < line.size() && (line[pos] == ' ' || line[pos] == '\t' || line[pos] == '\n' || line[pos] == '\r'))
-                ++pos;
-            if (pos >= line.size()) break;
-            size_t end = pos;
-            while (end < line.size() && line[end] != ' ' && line[end] != '\t' && line[end] != '\n' && line[end] != '\r')
-                ++end;
-            ++token;
-            if (token == 20) {
-                start = "ticks:" + line.substr(pos, end - pos);
-                break;
-            }
-            pos = end;
-        }
-    }
-    return {static_cast<int64_t>(pid), std::move(start)};
+    return {static_cast<int64_t>(pid), parseLinuxProcStatStart("/proc/self/stat")};
 #elif defined(_WIN32)
     return {static_cast<int64_t>(::_getpid()), std::string()};
 #else
     return {static_cast<int64_t>(::getpid()), std::string()};
+#endif
+}
+
+// Probes OS process `pid` without allocating on the Elm heap.
+// Returns `{ pid, startTime }` when a live process exists (with `startTime` empty if unavailable or
+// unreadable due to permissions), or `{ 0, "" }` when `pid <= 0`, out of range, or no such process exists.
+std::pair<int64_t, std::string> processIdentityForPid(int64_t pid) {
+#if defined(__APPLE__)
+    if (pid <= 0 || pid > static_cast<int64_t>(std::numeric_limits<pid_t>::max())) {
+        return {0, {}};
+    }
+    bool exists = false;
+    std::string start = darwinProcessStart(static_cast<pid_t>(pid), exists);
+    if (!exists) return {0, {}};
+    return {pid, std::move(start)};
+#elif defined(__linux__)
+    if (pid <= 0 || pid > static_cast<int64_t>(std::numeric_limits<pid_t>::max())) {
+        return {0, {}};
+    }
+    std::string start = parseLinuxProcStatStart("/proc/" + std::to_string(pid) + "/stat");
+    if (!start.empty()) {
+        return {pid, std::move(start)};
+    }
+    // /proc/<pid>/stat may be unreadable under hidepid or unmounted /proc; check kill(pid, 0)
+    // so a live process is never misclassified as dead.
+    if (::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM) {
+        return {pid, {}};
+    }
+    return {0, {}};
+#elif defined(_WIN32)
+    if (pid <= 0 || pid > static_cast<int64_t>(std::numeric_limits<DWORD>::max())) {
+        return {0, {}};
+    }
+    HANDLE h = ::OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, static_cast<DWORD>(pid));
+    if (h != nullptr) {
+        DWORD exitCode = 0;
+        bool alive = ::GetExitCodeProcess(h, &exitCode) && exitCode == STILL_ACTIVE;
+        ::CloseHandle(h);
+        if (alive) return {pid, {}};
+        return {0, {}};
+    }
+    if (::GetLastError() == ERROR_ACCESS_DENIED) {
+        return {pid, {}};
+    }
+    return {0, {}};
+#else
+    if (pid <= 0 || pid > static_cast<int64_t>(std::numeric_limits<pid_t>::max())) {
+        return {0, {}};
+    }
+    if (::kill(static_cast<pid_t>(pid), 0) == 0 || errno == EPERM) {
+        return {pid, {}};
+    }
+    return {0, {}};
 #endif
 }
 
@@ -350,6 +449,17 @@ HPointer systemProcessIdentityBody(HPointer /*captured*/) {
         // ( Int, String ): slot 0 unboxed Int (0x1), slot 1 boxed String (0x0).
         // `tuple2` roots its boxed slot across allocation.
         return succeed(alloc::tuple2(alloc::unboxedInt(pid), alloc::boxed(startHP), 0x1));
+    )
+}
+
+HPointer systemProcessIdentityForPidBody(uint64_t captured) {
+    ECO_SYSTEM_BODY_GUARD(Never,
+        int64_t pid = static_cast<int64_t>(captured);
+        auto [foundPid, start] = processIdentityForPid(pid);
+        HPointer startHP = alloc::allocStringFromUTF8(start);
+        // ( Int, String ): slot 0 unboxed Int (0x1), slot 1 boxed String (0x0).
+        // `tuple2` roots its boxed slot across allocation.
+        return succeed(alloc::tuple2(alloc::unboxedInt(foundPid), alloc::boxed(startHP), 0x1));
     )
 }
 

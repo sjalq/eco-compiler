@@ -49,6 +49,11 @@ HPointer systemGetEnvironmentVariablesBody(HPointer captured);
 /// unboxed OS process ID and `startTime` is an OS-specific process start token (UTC `lstart` string on macOS,
 /// `"ticks:<starttime>"` from `/proc/self/stat` on Linux, or `""` where unavailable). `captured` is unused.
 HPointer systemProcessIdentityBody(HPointer captured);
+/// Returns a Task that probes the unboxed Int OS process ID `captured` and succeeds with `( pid, startTime )`
+/// when a live process with that PID exists (using the same start-token format as `systemProcessIdentityBody`,
+/// or `""` when the process is alive but its start token cannot be read), or `( 0, "" )` when `captured <= 0`,
+/// out of platform PID range, or no such process exists.
+HPointer systemProcessIdentityForPidBody(uint64_t captured);
 /// Records the boxed Int `captured`, truncated to `int`, as the exit code, and stops the program.
 ///
 /// In embed mode it asks the scheduler to stop (`Scheduler::requestStop`) and returns a Task that succeeds

@@ -45,6 +45,14 @@ uint64_t Eco_Kernel_System_processIdentity() {
     )
 }
 
+// processIdentityForPid : Int -> Task Never ( Int, String )
+// Returns a Task that probes `pid` and succeeds with `( pid, startToken )` if alive or `( 0, "" )` otherwise.
+uint64_t Eco_Kernel_System_processIdentityForPid(int64_t pid) {
+    ECO_KERNEL_GUARD(
+        return enc(makeBindingRaw<systemProcessIdentityForPidBody>(static_cast<uint64_t>(pid), Elm::PK_Int));
+    )
+}
+
 // exitWithCode : Int -> Task Never ()
 // Returns a Task that sets the exit code to `code` and ends the program when it runs.
 uint64_t Eco_Kernel_System_exitWithCode(int64_t code) {

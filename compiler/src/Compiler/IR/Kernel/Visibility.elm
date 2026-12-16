@@ -250,6 +250,7 @@ checkedSafe =
     , ( ( "eco/kernel:Eco.MVar", "MVar" ), "MVarExports.cpp:30 takes the raw Int id; Elm code wraps it" )
     , ( ( "eco/experimental:Dynamic.Internal", "Type" ), "built and read by Elm code only; DynamicExports.cpp takes and returns its Int id" )
     , ( ( "eco/system:FlatArray", "FlatArray" ), "built and read by Elm code only; FlatArrayExports.cpp takes and returns JsArray Float and Bytes" )
+    , ( ( "eco/system:System", "ProcessStart" ), "built and read by Elm code only; SystemExports.cpp takes and returns ( Int, String ) tuples" )
     ]
 
 
@@ -346,7 +347,7 @@ transparentKernels =
     , -- String: elm-kernel-cpp/src/core/StringExports.cpp
       ( "String", [ "all", "any", "append", "cons", "contains", "endsWith", "filter", "foldl", "foldr", "fromList", "fromNumber", "indexes", "join", "length", "lines", "map", "reverse", "slice", "split", "startsWith", "toLower", "toUpper", "trim", "trimLeft", "trimRight", "words" ] )
     , -- System: system-kernel-cpp/src/eco-system/System/SystemExports.cpp
-      ( "System", [ "environment", "environmentNow", "exitWithCode", "getEnvironmentVariables", "processIdentity", "rearmEmptyEventLoop", "setExitCode" ] )
+      ( "System", [ "environment", "environmentNow", "exitWithCode", "getEnvironmentVariables", "processIdentity", "processIdentityForPid", "rearmEmptyEventLoop", "setExitCode" ] )
     , -- Terminal: system-kernel-cpp/src/eco-system/Terminal/TerminalExports.cpp
       ( "Terminal", [ "isTerminal", "setStdInRawMode", "setTitle" ] )
     , -- Tls: system-kernel-cpp/src/eco-system/Tls/TlsExports.cpp
