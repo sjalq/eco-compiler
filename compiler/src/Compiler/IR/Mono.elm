@@ -17,6 +17,7 @@ module Compiler.IR.Mono exposing
     , LayoutSet, layoutSetEmpty, layoutSetInsert, layoutSetMember, layoutSetFromList, layoutSetUnion, layoutSetSize
     , hashChild, mCustom, mFunction
     , mList, mRecord, mTuple, monoTypeToDebugString, nodeType, overlayAnnotations
+    , recordKeySubset, unionRecordTypes
     , recoverStoredSets, resolveNumberType, resultTypeOf, shallowLayoutKey, singletonHeadMember
     , specKeyMapEmpty, specKeyMapGet, specKeyMapInsert, specKeyMapIsEmpty, specKeyMapToList, specKeyType
     , specMapEmpty, specMapFoldl
@@ -108,6 +109,7 @@ made.
 @docs LayoutSet, layoutSetEmpty, layoutSetInsert, layoutSetMember, layoutSetFromList, layoutSetUnion, layoutSetSize
 @docs hashChild, mCustom, mFunction
 @docs mList, mRecord, mTuple, monoTypeToDebugString, nodeType, overlayAnnotations
+@docs recordKeySubset, unionRecordTypes
 @docs recoverStoredSets, resolveNumberType, resultTypeOf, shallowLayoutKey, singletonHeadMember
 @docs specKeyMapEmpty, specKeyMapGet, specKeyMapInsert, specKeyMapIsEmpty, specKeyMapToList, specKeyType
 @docs specMapEmpty, specMapFoldl
@@ -479,6 +481,33 @@ mTuple shape =
 mRecord : Dict Name MonoType -> MonoType
 mRecord fields =
     Hash.value (Hash.hashed (MRecord (Dict.map (\_ t -> hashChild t) fields)))
+
+
+{-| Tells whether both types are records and `narrow`'s fields are a strict
+subset of `full`'s. A field access must use the full record's layout.
+-}
+recordKeySubset : MonoType -> MonoType -> Bool
+recordKeySubset narrow full =
+    case ( narrow, full ) of
+        ( MRecord nf, MRecord ff ) ->
+            Dict.size nf < Dict.size ff && List.all (\k -> Dict.member k ff) (Dict.keys nf)
+
+        _ ->
+            False
+
+
+{-| Adds missing fields from `source` to `result`. A field in both keeps
+its result type, which can be more specific after an update or a numeric
+specialization. Returns `result` if either type is not a record.
+-}
+unionRecordTypes : MonoType -> MonoType -> MonoType
+unionRecordTypes result source =
+    case ( result, source ) of
+        ( MRecord resultFields, MRecord sourceFields ) ->
+            Hash.value (Hash.hashed (MRecord (Dict.union resultFields sourceFields)))
+
+        _ ->
+            result
 
 
 {-| Builds the custom type `name` from module `canonical`, applied to `args`,

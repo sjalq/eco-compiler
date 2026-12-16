@@ -278,17 +278,8 @@ match; any one position widening is enough.
 recordWidened : Mono.MonoType -> Mono.MonoType -> Bool
 recordWidened from to =
     case ( from, to ) of
-        ( Mono.MRecord fromFields, Mono.MRecord toFields ) ->
-            let
-                fromKeys =
-                    Dict.keys fromFields
-
-                toKeys =
-                    Dict.keys toFields
-            in
-            List.length toKeys
-                > List.length fromKeys
-                && List.all (\k -> Dict.member k toFields) fromKeys
+        ( Mono.MRecord _, Mono.MRecord _ ) ->
+            Mono.recordKeySubset from to
 
         ( Mono.MFunction _ fromArgs fromRet, Mono.MFunction _ toArgs toRet ) ->
             (List.length fromArgs == List.length toArgs)
@@ -630,8 +621,28 @@ recordNumberInstanceAgainstShape name resolvedShape subst state =
                 stateE0 =
                     setMVarEnv mvarEnv1 state
 
-                ( instMonoType, stateE ) =
+                ( demanded, stateE ) =
                     applySubstFV stateE0 enrichedSubst defCanType
+
+                -- A demand for one numeric field can leave the row open.
+                -- Keep that field's numeric type and the eager copy's other
+                -- fields, so both copies agree on where to read it.
+                instMonoType =
+                    case demanded of
+                        Mono.MRecord _ ->
+                            case State.lookupVar name stateE.ctx.varEnv of
+                                Just eager ->
+                                    if Mono.recordKeySubset demanded eager then
+                                        Mono.unionRecordTypes demanded eager
+
+                                    else
+                                        demanded
+
+                                Nothing ->
+                                    demanded
+
+                        _ ->
+                            demanded
 
                 ( freshName, state1 ) =
                     getOrCreateValueInstance name instMonoType enrichedSubst stateE
@@ -3754,8 +3765,8 @@ specializeExpr expr subst state =
 
                 resultMonoType =
                     case ( recordMonoType, monoType ) of
-                        ( Mono.MRecord recordFields, Mono.MRecord resultFields ) ->
-                            Mono.mRecord (Dict.map (\_ t -> Hash.value t) (Dict.union resultFields recordFields))
+                        ( Mono.MRecord _, Mono.MRecord _ ) ->
+                            Mono.unionRecordTypes monoType recordMonoType
 
                         ( Mono.MRecord _, _ ) ->
                             System.Crash.crash "Specialize.TOpt.Update: record with non-record result type"
@@ -4487,8 +4498,9 @@ specializeDef def subst state =
 
 
 {-| Returns the destructor binding `name`, with its path typed step by step
-from the root's type in `varEnv` (`specializePath`) and its own type under
-`subst`.
+from the root's type in `varEnv` (`specializePath`). A substituted extensible
+record may mention only the fields the pattern uses. In that case keep the
+full layout from the path, as in `Solver.Translate.specializeDestructor`.
 -}
 specializeDestructor : Intern -> TOpt.Destructor MVarId -> Substitution -> MVarEnv -> VarEnv -> TypeEnv.GlobalTypeEnv -> Maybe Mono.Global -> Mono.MonoDestructor
 specializeDestructor intern (TOpt.Destructor name path meta) subst mvarEnv varEnv globalTypeEnv currentGlobal =
@@ -4496,8 +4508,18 @@ specializeDestructor intern (TOpt.Destructor name path meta) subst mvarEnv varEn
         monoPath =
             specializePath intern mvarEnv path varEnv globalTypeEnv currentGlobal name
 
-        monoType =
+        substituted =
             TypeSubst.applySubstPureRO intern mvarEnv subst meta.tipe
+
+        projected =
+            Mono.getMonoPathType monoPath
+
+        monoType =
+            if Mono.recordKeySubset substituted projected then
+                projected
+
+            else
+                substituted
     in
     Mono.MonoDestructor name monoPath monoType
 

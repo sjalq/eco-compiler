@@ -4454,7 +4454,7 @@ refineAccessType overlay classified recordType fieldName =
                     if Mono.containsAnyMVar classified then
                         fieldType
 
-                    else if recordKeySubset classified fieldType then
+                    else if Mono.recordKeySubset classified fieldType then
                         fieldType
 
                     else if overlay && Mono.eqLayout classified fieldType then
@@ -4564,22 +4564,9 @@ allPairs f xs ys =
             False
 
 
-{-| Tells whether both types are records and `narrow`'s fields are a strict
-subset of `full`'s.
--}
-recordKeySubset : Mono.MonoType -> Mono.MonoType -> Bool
-recordKeySubset narrow full =
-    case ( narrow, full ) of
-        ( Mono.MRecord nf, Mono.MRecord ff ) ->
-            Dict.size nf < Dict.size ff && List.all (\k -> Dict.member k ff) (Dict.keys nf)
-
-        _ ->
-            False
-
-
 {-| Translates a record update. Its type is the classified type with the
 translated record's fields added where the classified type lacks them
-(`unionRecordTypes`).
+(`Mono.unionRecordTypes`).
 -}
 translateUpdate : TOpt.Expr TypeIds.MVarId -> DMap.Dict String (A.Located Name) (TOpt.Expr TypeIds.MVarId) -> Can.Type TypeIds.MVarId -> Step Mono.MonoExpr
 translateUpdate record updates canType s0 =
@@ -4604,26 +4591,9 @@ translateUpdate record updates canType s0 =
                                     Mono.typeOf monoRecord
 
                                 resultMonoType =
-                                    unionRecordTypes monoType recordMonoType
+                                    Mono.unionRecordTypes monoType recordMonoType
                             in
                             ( Mono.MonoRecordUpdate monoRecord monoUpdatesRev resultMonoType, s3 )
-
-
-{-| Returns the record type with the fields of `classified`, plus those of
-`recordType` it lacks; a field in both keeps `classified`'s type. When either
-is not a record, returns `classified`.
--}
-unionRecordTypes : Mono.MonoType -> Mono.MonoType -> Mono.MonoType
-unionRecordTypes classified recordType =
-    case ( classified, recordType ) of
-        ( Mono.MRecord resultFields, Mono.MRecord recordFields ) ->
-            Mono.mRecord (Dict.map (\_ t -> Hash.value t) (Dict.union resultFields recordFields))
-
-        ( Mono.MRecord _, _ ) ->
-            classified
-
-        _ ->
-            classified
 
 
 
@@ -4672,7 +4642,7 @@ translateLet def body letCanType sTop =
 
                                                 useBodyType =
                                                     Mono.containsAnyMVar defMonoType0
-                                                        || recordKeySubset defMonoType0 bodyType
+                                                        || Mono.recordKeySubset defMonoType0 bodyType
                                                         || (not (monoTypeMentionsEco bodyType) && numericLeafOnlyDiff defMonoType0 bodyType)
 
                                                 letOverlay =
@@ -7171,7 +7141,7 @@ specializeDestructor (TOpt.Destructor name path meta) s0 =
                             Mono.getMonoPathType monoPath
 
                         monoType =
-                            if recordKeySubset monoType0 pathType then
+                            if Mono.recordKeySubset monoType0 pathType then
                                 pathType
 
                             else if not (sD.env.lss.enabled && Mono.hasTopAnno monoType0) then
