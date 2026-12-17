@@ -95,20 +95,35 @@ int64_t dotCodes(const u8* x, const u8* y, size_t n, bool wide) {
         }
         int32_t parts[4];
 #elif defined(__ARM_NEON)
-        int32x4_t lanes = vdupq_n_s32(0);
-        for (; i < end; i += 8) {
-            const auto a = vreinterpretq_s16_u8(vld1q_u8(x + 2 * i));
-            const auto b = vmovl_s8(vld1_s8(reinterpret_cast<const int8_t*>(y + i)));
-            lanes = vmlal_s16(lanes, vget_low_s16(a), vget_low_s16(b));
-            lanes = vmlal_s16(lanes, vget_high_s16(a), vget_high_s16(b));
+        // Keep eight independent multiply-add chains in flight. Every chunk
+        // holds a multiple of 16 codes, so at most one half-block remains.
+        int32x4_t lo[4] = {}, hi[4] = {};
+        auto add16 = [&](size_t k) {
+            const auto bytes = vld1q_s8(reinterpret_cast<const int8_t*>(y + i));
+            for (size_t j = 0; j < 2; ++j) {
+                const auto a = vreinterpretq_s16_u8(vld1q_u8(x + 2 * i));
+                const auto b = vmovl_s8(j ? vget_high_s8(bytes) : vget_low_s8(bytes));
+                lo[k + j] = vmlal_s16(lo[k + j], vget_low_s16(a), vget_low_s16(b));
+                hi[k + j] = vmlal_s16(hi[k + j], vget_high_s16(a), vget_high_s16(b));
+                i += 8;
+            }
+        };
+        while (i + 32 <= end) {
+            add16(0);
+            add16(2);
         }
-        int32_t parts[4];
+        if (i < end) add16(0);
+        // Widen before combining the halves, including for raw -32768 and -128.
+        const auto low = vaddq_s32(vaddq_s32(lo[0], lo[1]), vaddq_s32(lo[2], lo[3]));
+        const auto high = vaddq_s32(vaddq_s32(hi[0], hi[1]), vaddq_s32(hi[2], hi[3]));
+        const auto lanes = vpadalq_s32(vpaddlq_s32(low), high);
+        int64_t parts[2];
 #else
         for (; i < end; ++i) sum += codeAt(x, i, true) * codeAt(y, i, false);
 #endif
 #if defined(__AVX2__) || defined(__SSE2__) || defined(__ARM_NEON)
         std::memcpy(parts, &lanes, sizeof(parts));
-        for (int32_t part : parts) sum += part;
+        for (auto part : parts) sum += part;
 #endif
     }
     for (; i < n; ++i) sum += codeAt(x, i, true) * codeAt(y, i, false);
