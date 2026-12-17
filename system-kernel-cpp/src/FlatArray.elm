@@ -333,9 +333,10 @@ kDotFloat64Slice =
     Eco.Kernel.FlatArray.dotFloat64Slice
 
 
-{-| Opaque, transient scalar-quantized unit vectors. Each row contains
-one signed byte per dimension, a binary64 scale, error radius and
-lossless copy of the largest coordinate with its index.
+{-| Opaque, transient scalar-quantized unit vectors. Multi-row slabs use
+one signed byte per dimension. Single rows, including the query, use two
+bytes per dimension to narrow the screening bound. Each row also stores
+its normalized scale, error radius and largest coordinate with its index.
 -}
 type Sq8
     = Sq8 Int Bytes

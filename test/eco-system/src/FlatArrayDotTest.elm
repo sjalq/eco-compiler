@@ -8,6 +8,8 @@ module FlatArrayDotTest exposing (main)
 -- CHECK: sq8-invalid: True
 -- CHECK: sq8-bound: True
 -- CHECK: sq8-peaks: True
+-- CHECK: sq8-wide: True
+-- CHECK: sq8-uneven: True
 -- EXIT: 0
 
 import FlatArray
@@ -67,6 +69,75 @@ bounds width =
         + 0.001
 
 
+wideBounds : Int -> Bool
+wideBounds width =
+    let
+        unit =
+            1.0 / sqrt (toFloat width)
+
+        query =
+            FlatArray.packSq8 width (FlatArray.repeat width unit)
+
+        rows =
+            FlatArray.packSq8 width (FlatArray.repeat (2 * width) unit)
+    in
+    FlatArray.sq8Width query == 2 * width + 28
+        && FlatArray.maxSq8Dot query rows >= 1.0
+        && FlatArray.maxSq8Dot query rows < 1.001
+        && isInfinite (FlatArray.maxSq8Dot rows query)
+
+
+unevenBounds : Int -> Bool
+unevenBounds offset =
+    let
+        width =
+            1536
+
+        row shift i =
+            if i == shift then
+                300.0
+
+            else
+                toFloat (modBy 71 (i + shift * 19) - 35)
+
+        unit shift =
+            let
+                raw =
+                    FlatArray.initialize width (row shift)
+
+                norm =
+                    sqrt (FlatArray.dotFloat64Slice raw 0 raw width)
+            in
+            FlatArray.initialize width (\i -> row shift i / norm)
+
+        query =
+            unit 0
+
+        a =
+            unit offset
+
+        b =
+            unit (offset + 1)
+
+        rows =
+            FlatArray.initialize (2 * width)
+                (\i ->
+                    if i < width then
+                        FlatArray.get i a |> Maybe.withDefault 0
+
+                    else
+                        FlatArray.get (i - width) b |> Maybe.withDefault 0
+                )
+
+        score =
+            max (FlatArray.dotFloat64Slice a 0 query width) (FlatArray.dotFloat64Slice b 0 query width)
+
+        upper =
+            FlatArray.maxSq8Dot (FlatArray.packSq8 width query) (FlatArray.packSq8 width rows)
+    in
+    upper >= score && upper < score + 0.02
+
+
 main : Platform.Program System.Environment () ()
 main =
     System.simpleProgram
@@ -113,6 +184,8 @@ main =
                         )
                     , check "sq8-bound" (List.all bounds [ 1, 2, 7, 8, 15, 16, 17, 127, 1536, 16384 ])
                     , check "sq8-peaks" (peaks >= 0.96 && peaks < 0.961 && FlatArray.maxSq8Dot axis axis >= 1.0)
+                    , check "sq8-wide" (List.all wideBounds [ 1536, 2047, 2048, 2049, 65536 ])
+                    , check "sq8-uneven" (List.all unevenBounds [ 0, 1, 2, 17, 127, 1534 ])
                     ]
             in
             Stream.logLine (String.join "\n" lines) env.stdout

@@ -44,13 +44,14 @@ var _FlatArray_dotFloat64Slice = F4(function(a, offset, b, count) {
 });
 
 var _FlatArray_packSq8 = F2(function(width, a) {
-    var stride = width + 28;
+    var wide = a.length === width, limit = wide ? 32767 : 127;
+    var stride = width * (wide ? 2 : 1) + 28;
     if (width <= 0 || width > 65536 || a.length % width || a.length / width * stride > 4294967295) {
         return new DataView(new ArrayBuffer(0));
     }
     var out = new DataView(new ArrayBuffer(a.length / width * stride));
     for (var r = 0, pos = 0; r < a.length; r += width, pos += stride) {
-        var maximum = 0, second = 0, peak = 0, norm = 0, error = 0;
+        var maximum = 0, second = 0, peak = 0, norm = 0, error = 0, codeNormSq = 0;
         for (var i = 0; i < width; ++i) {
             var v = a[r + i];
             if (Math.abs(v) > maximum) {
@@ -63,37 +64,49 @@ var _FlatArray_packSq8 = F2(function(width, a) {
             norm += v * v;
         }
         if (!(Math.abs(norm - 1) <= 1e-8)) return new DataView(new ArrayBuffer(0));
-        var scale = Math.max(second / 127, 2.2250738585072014e-308), inv = 1 / scale;
+        var scale = Math.max(second / limit, 2.2250738585072014e-308), inv = 1 / scale;
         for (var j = 0; j < width; ++j) {
             if (j === peak) continue;
             var x = a[r + j];
-            var code = Math.max(-127, Math.min(127, Math.floor(x * inv + 0.5)));
-            out.setInt8(pos + 28 + j, code);
+            var code = Math.max(-limit, Math.min(limit, Math.floor(x * inv + 0.5)));
+            if (wide) out.setInt16(pos + 28 + 2 * j, code, true);
+            else out.setInt8(pos + 28 + j, code);
+            codeNormSq += code * code;
             var diff = x - code * scale;
             error += diff * diff;
         }
-        out.setFloat64(pos, scale, true);
-        out.setFloat64(pos + 8, Math.sqrt(error) + 1e-6, true);
-        out.setFloat64(pos + 16, a[r + peak], true);
+        var value = a[r + peak];
+        var length = Math.sqrt(value * value + scale * scale * codeNormSq);
+        out.setFloat64(pos, scale / length, true);
+        out.setFloat64(pos + 8, Math.sqrt(error) + Math.abs(1 - length) + 1e-6, true);
+        out.setFloat64(pos + 16, value / length, true);
         out.setUint32(pos + 24, peak, true);
     }
     return out;
 });
 
 var _FlatArray_maxSq8Dot = F3(function(width, q, m) {
-    var stride = width + 28;
-    if (width <= 0 || width > 65536 || q.byteLength !== stride || !m.byteLength || m.byteLength % stride) return Infinity;
+    var single = 2 * width + 28, wide = m.byteLength === single;
+    var stride = wide ? single : width + 28;
+    if (width <= 0 || width > 65536 || q.byteLength !== single || !m.byteLength || m.byteLength % stride) return Infinity;
     var qs = q.getFloat64(0, true), qe = q.getFloat64(8, true);
     var qi = q.getUint32(24, true), qp = q.getFloat64(16, true);
     var result = -Infinity;
     for (var pos = 0; pos < m.byteLength; pos += stride) {
         var vs = m.getFloat64(pos, true), ve = m.getFloat64(pos + 8, true);
         var vi = m.getUint32(pos + 24, true), vp = m.getFloat64(pos + 16, true);
+        var vq = wide ? m.getInt16(pos + 28 + 2 * qi, true) : m.getInt8(pos + 28 + qi);
         var peaks = qi === vi ? qp * vp
-            : qp * (vs * m.getInt8(pos + 28 + qi)) + vp * (qs * q.getInt8(28 + vi));
+            : qp * (vs * vq) + vp * (qs * q.getInt16(28 + 2 * vi, true));
         var dot = 0;
-        for (var i = 0; i < width; ++i) dot += q.getInt8(28 + i) * m.getInt8(pos + 28 + i);
-        result = Math.max(result, qs * vs * dot + peaks + ve + qe * (1 + ve) + 1e-5);
+        for (var i = 0; i < width; ++i) {
+            var code = wide ? m.getInt16(pos + 28 + 2 * i, true) : m.getInt8(pos + 28 + i);
+            dot += q.getInt16(28 + 2 * i, true) * code;
+        }
+        var cosine = qs * vs * dot + peaks;
+        var chord = Math.sqrt(Math.max(0, 2 - 2 * cosine - 1e-10));
+        var gap = Math.max(0, chord - qe - ve);
+        result = Math.max(result, 1 + 1e-5 - 0.5 * gap * gap);
     }
     return result;
 });

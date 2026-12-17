@@ -29,11 +29,11 @@ using namespace Elm;
 
 namespace {
 constexpr double infinity = std::numeric_limits<double>::infinity();
-constexpr size_t maxWidth = 65536; // 128^2 * width fits signed 32-bit.
-// Keep the largest coordinate lossless. A single shared high-magnitude
+constexpr size_t maxWidth = 65536;
+// Quantize all but the largest coordinate. A single shared high-magnitude
 // coordinate otherwise sets a coarse scale for every one of the other
 // dimensions. The SQ8 dot omits it, then restores both rows' contributions.
-// Layout: scale, padded error, exact peak (binary64), peak index (u32).
+// Layout: normalized scale, padded error, normalized peak (binary64), peak index (u32).
 constexpr size_t metadata = 28;
 static_assert(sizeof(Unboxable) == sizeof(double));
 
@@ -52,40 +52,66 @@ double getDouble(const u8* bytes) {
     return value;
 }
 
-int dot8(const int8_t* x, const int8_t* y, size_t n) {
+// A single packed row, normally the query, uses signed 16-bit codes. Every
+// multi-row slab stays at 8 bits. Since a 16-bit row is shorter than two
+// 8-bit rows, the buffer length identifies the layout without a header.
+int codeAt(const u8* data, size_t index, bool wide) {
+    if (wide) {
+        int16_t value;
+        std::memcpy(&value, data + 2 * index, sizeof(value));
+        return value;
+    }
+    return reinterpret_cast<const int8_t*>(data)[index];
+}
+
+int64_t dotCodes(const u8* x, const u8* y, size_t n, bool wide) {
+    int64_t sum = 0;
+    if (wide) {
+        for (size_t i = 0; i < n; ++i)
+            sum += codeAt(x, i, true) * codeAt(y, i, true);
+        return sum;
+    }
+
     size_t i = 0;
-    int sum = 0;
+    // At most 512 products per 32-bit lane, each <= 32767 * 127.
+    // Reduce chunks into a 64-bit total before any lane can overflow.
+    while (i + 16 <= n) {
+        const size_t end = i + std::min<size_t>(2048, (n - i) & ~size_t(15));
 #if defined(__AVX2__)
-    __m256i lanes = _mm256_setzero_si256();
-    for (; i + 16 <= n; i += 16) {
-        const __m256i a = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(x + i)));
-        const __m256i b = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(y + i)));
-        lanes = _mm256_add_epi32(lanes, _mm256_madd_epi16(a, b));
-    }
-    int parts[8];
-    std::memcpy(parts, &lanes, sizeof(parts));
-    for (int part : parts) sum += part;
+        __m256i lanes = _mm256_setzero_si256();
+        for (; i < end; i += 16) {
+            const auto a = _mm256_loadu_si256(reinterpret_cast<const __m256i*>(x + 2 * i));
+            const auto b = _mm256_cvtepi8_epi16(_mm_loadu_si128(reinterpret_cast<const __m128i*>(y + i)));
+            lanes = _mm256_add_epi32(lanes, _mm256_madd_epi16(a, b));
+        }
+        int32_t parts[8];
 #elif defined(__SSE2__)
-    __m128i lanes = _mm_setzero_si128();
-    for (; i + 16 <= n; i += 16) {
-        const __m128i a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(x + i));
-        const __m128i b = _mm_loadu_si128(reinterpret_cast<const __m128i*>(y + i));
-        const __m128i sa = _mm_cmpgt_epi8(_mm_setzero_si128(), a);
-        const __m128i sb = _mm_cmpgt_epi8(_mm_setzero_si128(), b);
-        lanes = _mm_add_epi32(lanes, _mm_madd_epi16(_mm_unpacklo_epi8(a, sa), _mm_unpacklo_epi8(b, sb)));
-        lanes = _mm_add_epi32(lanes, _mm_madd_epi16(_mm_unpackhi_epi8(a, sa), _mm_unpackhi_epi8(b, sb)));
-    }
-    int parts[4];
-    std::memcpy(parts, &lanes, sizeof(parts));
-    for (int part : parts) sum += part;
+        __m128i lanes = _mm_setzero_si128();
+        for (; i < end; i += 8) {
+            const auto a = _mm_loadu_si128(reinterpret_cast<const __m128i*>(x + 2 * i));
+            const auto b = _mm_loadl_epi64(reinterpret_cast<const __m128i*>(y + i));
+            const auto sign = _mm_cmpgt_epi8(_mm_setzero_si128(), b);
+            lanes = _mm_add_epi32(lanes, _mm_madd_epi16(a, _mm_unpacklo_epi8(b, sign)));
+        }
+        int32_t parts[4];
 #elif defined(__ARM_NEON)
-    int32x4_t lanes = vdupq_n_s32(0);
-    for (; i + 8 <= n; i += 8)
-        lanes = vpadalq_s16(lanes, vmull_s8(vld1_s8(x + i), vld1_s8(y + i)));
-    const int32x2_t halves = vadd_s32(vget_low_s32(lanes), vget_high_s32(lanes));
-    sum = vget_lane_s32(halves, 0) + vget_lane_s32(halves, 1);
+        int32x4_t lanes = vdupq_n_s32(0);
+        for (; i < end; i += 8) {
+            const auto a = vreinterpretq_s16_u8(vld1q_u8(x + 2 * i));
+            const auto b = vmovl_s8(vld1_s8(reinterpret_cast<const int8_t*>(y + i)));
+            lanes = vmlal_s16(lanes, vget_low_s16(a), vget_low_s16(b));
+            lanes = vmlal_s16(lanes, vget_high_s16(a), vget_high_s16(b));
+        }
+        int32_t parts[4];
+#else
+        for (; i < end; ++i) sum += codeAt(x, i, true) * codeAt(y, i, false);
 #endif
-    for (; i < n; ++i) sum += x[i] * y[i];
+#if defined(__AVX2__) || defined(__SSE2__) || defined(__ARM_NEON)
+        std::memcpy(parts, &lanes, sizeof(parts));
+        for (int32_t part : parts) sum += part;
+#endif
+    }
+    for (; i < n; ++i) sum += codeAt(x, i, true) * codeAt(y, i, false);
     return sum;
 }
 } // namespace
@@ -122,12 +148,15 @@ extern "C" HPtr Eco_Kernel_FlatArray_packSq8(int64_t width, HPtr source) {
     StackRootGuard root(&hp);
     const auto len = static_cast<ElmArray*>(Allocator::resolveFast(hp))->length;
     const size_t rows = len / n;
-    if (!rows || len % n || rows > UINT32_MAX / (metadata + n)) return empty();
+    const bool wide = rows == 1;
+    const int limit = wide ? 32767 : 127;
+    const size_t stride = metadata + n * (wide ? 2 : 1);
+    if (!rows || len % n || rows > UINT32_MAX / stride) return empty();
 
-    auto out = alloc::allocByteBufferBlank(rows * (metadata + n));
+    auto out = alloc::allocByteBufferBlank(rows * stride);
     const auto* a = static_cast<ElmArray*>(Allocator::resolveFast(hp));
     for (size_t r = 0; r < rows; ++r) {
-        u8* row = out.bytes + r * (metadata + n);
+        u8* row = out.bytes + r * stride;
         double maximum = 0.0;
         double second = 0.0;
         uint32_t peak = 0;
@@ -147,23 +176,33 @@ extern "C" HPtr Eco_Kernel_FlatArray_packSq8(int64_t width, HPtr source) {
         if (!(std::abs(normSq - 1.0) <= 1e-8)) return empty();
         // The floor prevents overflow of the reciprocal for subnormal
         // tails. Any loss from this is included in the measured residual.
-        const double scale = std::max(second / 127.0, std::numeric_limits<double>::min());
+        const double scale = std::max(second / limit, std::numeric_limits<double>::min());
         const double inv = 1.0 / scale;
         double residualSq = 0.0;
+        int64_t codeNormSq = 0;
         for (size_t i = 0; i < n; ++i) {
             const double v = at(a, r * n + i);
-            if (i == peak) {
-                row[metadata + i] = 0;
-                continue;
+            const int code = i == peak ? 0
+                : std::clamp(static_cast<int>(std::floor(v * inv + 0.5)), -limit, limit);
+            if (wide) {
+                const auto word = static_cast<int16_t>(code);
+                std::memcpy(row + metadata + 2 * i, &word, sizeof(word));
+            } else {
+                row[metadata + i] = static_cast<u8>(code);
             }
-            const int code = std::clamp(static_cast<int>(std::floor(v * inv + 0.5)), -127, 127);
-            row[metadata + i] = static_cast<u8>(code);
-            const double error = v - scale * code;
-            residualSq += error * error;
+            codeNormSq += code * code;
+            if (i != peak) {
+                const double error = v - scale * code;
+                residualSq += error * error;
+            }
         }
-        putDouble(row, scale);
-        putDouble(row + 8, std::sqrt(residualSq) + 1e-6);
-        putDouble(row + 16, at(a, r * n + peak));
+        // Normalize the reconstruction, keeping the peak outside the integer
+        // dot. Its displacement is bounded by the residual plus |1 - norm|.
+        const double value = at(a, r * n + peak);
+        const double norm = std::sqrt(value * value + scale * scale * codeNormSq);
+        putDouble(row, scale / norm);
+        putDouble(row + 8, std::sqrt(residualSq) + std::abs(1.0 - norm) + 1e-6);
+        putDouble(row + 16, value / norm);
         std::memcpy(row + 24, &peak, sizeof(peak));
     }
     return HPtr::fromBits(hpBits(out.hp));
@@ -173,13 +212,15 @@ extern "C" double Eco_Kernel_FlatArray_maxSq8Dot(int64_t width, HPtr qVal, HPtr 
     if (width <= 0 || width > static_cast<int64_t>(maxWidth)) return infinity;
     const auto q = alloc::byteBufferView(alloc::resolveBytesOrNull(qVal.toHPointer()));
     const auto m = alloc::byteBufferView(alloc::resolveBytesOrNull(matrixVal.toHPointer()));
-    const size_t stride = metadata + width;
-    if (q.length != stride || !m.length || m.length % stride) return infinity;
+    const size_t single = metadata + 2 * width;
+    const bool wide = m.length == single;
+    const size_t stride = wide ? single : metadata + width;
+    if (q.length != single || !m.length || m.length % stride) return infinity;
 
     const double qs = getDouble(q.data);
     const double qe = getDouble(q.data + 8);
     const double qPeak = getDouble(q.data + 16);
-    const auto* qc = reinterpret_cast<const int8_t*>(q.data + metadata);
+    const auto* qc = q.data + metadata;
     uint32_t qi;
     std::memcpy(&qi, q.data + 24, sizeof(qi));
     if (qi >= static_cast<uint32_t>(width)) return infinity;
@@ -189,18 +230,22 @@ extern "C" double Eco_Kernel_FlatArray_maxSq8Dot(int64_t width, HPtr qVal, HPtr 
         const double vs = getDouble(row);
         const double ve = getDouble(row + 8);
         const double vPeak = getDouble(row + 16);
-        const auto* vc = reinterpret_cast<const int8_t*>(row + metadata);
+        const auto* vc = row + metadata;
         uint32_t vi;
         std::memcpy(&vi, row + 24, sizeof(vi));
         if (vi >= static_cast<uint32_t>(width)) return infinity;
-        const int dot = dot8(qc, vc, width);
+        const int64_t dot = dotCodes(qc, vc, width, wide);
         const double peaks = qi == vi ? qPeak * vPeak
-            : qPeak * (vs * vc[qi]) + vPeak * (qs * qc[vi]);
-        // q.v = q'.v' + q.(v-v') + (q-q').v'. Norm validation bounds
-        // ||q|| and ||v|| by 1+1e-8. The 1e-6 residual padding dominates
-        // 65536 binary64 additions. The extra 1e-5 covers both norm errors
-        // and the final binary64 products. Codes are never final scores.
-        const double bound = qs * vs * dot + peaks + ve + qe * (1.0 + ve) + 1e-5;
+            : qPeak * (vs * codeAt(vc, qi, wide)) + vPeak * (qs * codeAt(qc, vi, true));
+        const double cosine = qs * vs * dot + peaks;
+        if (!std::isfinite(cosine)) return infinity;
+        // Reverse triangle inequality: the true distance is at least the
+        // reconstructed unit chord minus both error radii. Integer reductions
+        // are exact. Subtract a squared-distance margin before sqrt, then add
+        // 1e-5 to cover the 1e-8 input norm tolerances and binary64 roundoff.
+        const double chord = std::sqrt(std::max(0.0, 2.0 - 2.0 * cosine - 1e-10));
+        const double gap = std::max(0.0, chord - qe - ve);
+        const double bound = 1.0 + 1e-5 - 0.5 * gap * gap;
         if (!std::isfinite(bound)) return infinity;
         result = std::max(result, bound);
     }

@@ -5,9 +5,9 @@ Eco.Crypto.sha256,system-kernel-cpp/src/eco-system/Crypto/CryptoExports.cpp,f5a5
 Eco.Crypto.sha256Hex,system-kernel-cpp/src/eco-system/Crypto/CryptoExports.cpp,f5a573821b13371348f3c9da62458a8c119fc46e9ed2691fa7d3715e8ec53005,2026-12-16T14:55:47
 Eco.FlatArray.decodeFloat64Array,system-kernel-cpp/src/eco-system/FlatArray/FlatArrayExports.cpp,186a633938df946c510b8eb170cf0cfe5d50b6dea8df0c8e40382b8c25eb6a42,2026-12-16T14:49:27
 Eco.FlatArray.encodeFloat64Array,system-kernel-cpp/src/eco-system/FlatArray/FlatArrayExports.cpp,186a633938df946c510b8eb170cf0cfe5d50b6dea8df0c8e40382b8c25eb6a42,2026-12-16T14:49:27
-Eco.FlatArray.dotFloat64Slice,system-kernel-cpp/src/eco-system/FlatArray/FlatArrayDotExports.cpp,54d40acdfff096f3dcf91cd001807a83ad36949892f8e1c31e87e483c03c18ff,2026-12-17T19:45:51
-Eco.FlatArray.packSq8,system-kernel-cpp/src/eco-system/FlatArray/FlatArrayDotExports.cpp,54d40acdfff096f3dcf91cd001807a83ad36949892f8e1c31e87e483c03c18ff,2026-12-17T19:45:51
-Eco.FlatArray.maxSq8Dot,system-kernel-cpp/src/eco-system/FlatArray/FlatArrayDotExports.cpp,54d40acdfff096f3dcf91cd001807a83ad36949892f8e1c31e87e483c03c18ff,2026-12-17T19:45:51
+Eco.FlatArray.dotFloat64Slice,system-kernel-cpp/src/eco-system/FlatArray/FlatArrayDotExports.cpp,084b78c88bb12f114cbb18cef95663a8a06b53186ed7acdcc616e7a8c43c68a9,2026-12-17T20:15:02
+Eco.FlatArray.packSq8,system-kernel-cpp/src/eco-system/FlatArray/FlatArrayDotExports.cpp,084b78c88bb12f114cbb18cef95663a8a06b53186ed7acdcc616e7a8c43c68a9,2026-12-17T20:15:02
+Eco.FlatArray.maxSq8Dot,system-kernel-cpp/src/eco-system/FlatArray/FlatArrayDotExports.cpp,084b78c88bb12f114cbb18cef95663a8a06b53186ed7acdcc616e7a8c43c68a9,2026-12-17T20:15:02
 Eco.FNV.hash,runtime/src/allocator/ValueHash.cpp,d4cee7b88d82a4dd36828a2bdcec71933829d3f45ead8f74b0a6cf30df53ef3b,2026-12-08T20:16:48
 Eco.FNV.hash,system-kernel-cpp/src/eco-system/FNV/FNVExports.cpp,9df2e0d9154840c4e46eb92204b3034537ecdc7b03fb3ce1bf94eeb40ffdfcc1,2026-12-08T20:16:48
 Eco.FNV.hashed,runtime/src/allocator/ValueHash.cpp,d4cee7b88d82a4dd36828a2bdcec71933829d3f45ead8f74b0a6cf30df53ef3b,2026-12-08T20:16:48
