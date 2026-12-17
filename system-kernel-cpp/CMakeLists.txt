@@ -341,7 +341,8 @@ eco_system_module(SeqDictTrie  POSIX
     src/eco-system/SeqDictTrie/SeqDictTrieExports.cpp)
 # FlatArray bulk-converts between Bytes and unboxed JsArray Float (FlatArrayExports.cpp).
 eco_system_module(FlatArray    POSIX
-    src/eco-system/FlatArray/FlatArrayExports.cpp)
+    src/eco-system/FlatArray/FlatArrayExports.cpp
+    src/eco-system/FlatArray/FlatArrayDotExports.cpp)
 # Dynamic's and Json.Auto's kernels moved to eco/experimental (experimental-kernel-cpp/,
 # plans/eco-experimental-package.md).
 foreach(mod FNV SeqDictTrie)

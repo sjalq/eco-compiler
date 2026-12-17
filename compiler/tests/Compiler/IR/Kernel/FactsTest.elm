@@ -45,12 +45,12 @@ The tests establish:
     `gcLeafEligibleFor` and `droppableFor` of its key agree with
     `gcLeafEligible` and `droppable` of its record, and all three key forms
     (with `hoistableFor`) are False for the unlisted `( "Elm", "Platform", "sendToApp" )`.
-  - Test 7: the table has 100 rows and 100 distinct keys (57, plus the 18 audited
+  - Test 7: the table has 107 rows and 107 distinct keys (57, plus the 18 audited
     `VirtualDom` rows of plans/elm-html-native-kernel.md P8, plus eco/system's two `Bitmap` rows of
     plans/seq-data-structures-performance.md A1, plus eco/system's `FNV.hash` row of
     plans/seqdict-hash-once-per-function.md A2, plus its `FNV.hashed` and `FNV.value` rows of
     plans/hashed-values-and-hash-consing.md H3, plus its 18 Dynamic rows of plans/dynamic.md, plus its two
-    `JsonAuto` rows of plans/json-value-native-representation.md).
+    `JsonAuto` rows of plans/json-value-native-representation.md, two Crypto rows and five FlatArray rows).
   - Test 8: the kernel prefix is part of the key (SD-16,
     plans/kernel-table-prefix-keys.md). A row is found only under its own
     kernel's prefix, by `lookup` and by `lookupSymbol` alike: `Utils.equal` and
@@ -152,7 +152,7 @@ suite =
                     ]
                     ()
         , Test.test "7. the table has the expected size and no duplicate keys" <|
-            \_ -> Expect.equal ( 104, 104 ) ( List.length KF.rows, List.length (uniqueKeys KF.rows) )
+            \_ -> Expect.equal ( 107, 107 ) ( List.length KF.rows, List.length (uniqueKeys KF.rows) )
         , Test.test "8. the kernel prefix is part of the key (SD-16)" <|
             \_ ->
                 Expect.all
@@ -204,7 +204,7 @@ dedupeSorted xs =
             xs
 
 
-{-| The 28 kernel keys whose rows are expected to be gc-leaf, written out by
+{-| The 30 kernel keys whose rows are expected to be gc-leaf, written out by
 hand rather than computed from the table.
 
 It includes `( "Elm", "Basics", "not" )` and `( "Elm", "Basics", "round" )`. Their rows record
@@ -217,7 +217,8 @@ eco/system's two `Bitmap` kernels count bits of raw Ints, its `FNV.hash` walks i
 argument without allocating (plans/seqdict-hash-once-per-function.md A2), and its `FNV.value` reads a
 field of a `Hash.Hashed` (plans/hashed-values-and-hash-consing.md H3). Its Dynamic kernels
 `isSupported`, `typeIdOf`, `unsafeValue`, `typeKind` and `fieldIndex` read a Dynamic's slots or the
-type graph and allocate nothing on the Elm heap (plans/dynamic.md).
+type graph and allocate nothing on the Elm heap (plans/dynamic.md). The two
+FlatArray dot kernels only borrow their inputs and return raw Float values.
 
 -}
 stampable : List ( String, String, String )
@@ -231,6 +232,8 @@ stampable =
     , ( "Eco", "Dynamic", "unsafeValue" )
     , ( "Eco", "FNV", "hash" )
     , ( "Eco", "FNV", "value" )
+    , ( "Eco", "FlatArray", "dotFloat64Slice" )
+    , ( "Eco", "FlatArray", "maxSq8Dot" )
     , ( "Elm", "Basics", "not" )
     , ( "Elm", "Basics", "round" )
     , ( "Elm", "Utils", "equal" )
@@ -291,6 +294,9 @@ wave3BorrowAdditions =
     , ( "Eco", "JsonAuto", "fromDynamic" )
     , ( "Eco", "FlatArray", "decodeFloat64Array" )
     , ( "Eco", "FlatArray", "encodeFloat64Array" )
+    , ( "Eco", "FlatArray", "dotFloat64Slice" )
+    , ( "Eco", "FlatArray", "packSq8" )
+    , ( "Eco", "FlatArray", "maxSq8Dot" )
     , ( "Eco", "FNV", "hash" )
     , ( "Eco", "FNV", "hashed" )
     , ( "Eco", "FNV", "value" )

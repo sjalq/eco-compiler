@@ -607,6 +607,30 @@ rows =
             , evidence = "system-kernel-cpp/src/eco-system/FlatArray/FlatArrayExports.cpp:Eco_Kernel_FlatArray_encodeFloat64Array"
         }
       )
+    , ( ( "Eco", "FlatArray", "dotFloat64Slice" )
+        -- Reads bounded, borrowed binary64 arrays and returns a scalar. No heap allocation or retention.
+      , { auditedPure
+            | params = [ PBorrowed, PBorrowed, PBorrowed, PBorrowed ]
+            , gcAlloc = GcNone
+            , evidence = "system-kernel-cpp/src/eco-system/FlatArray/FlatArrayDotExports.cpp:Eco_Kernel_FlatArray_dotFloat64Slice"
+        }
+      )
+    , ( ( "Eco", "FlatArray", "packSq8" )
+        -- Roots and borrows a numeric array while allocating packed scalar codes and error radii in one byte buffer.
+      , { auditedPure
+            | params = [ PBorrowed, PBorrowed ]
+            , gcAlloc = GcUnbounded
+            , evidence = "system-kernel-cpp/src/eco-system/FlatArray/FlatArrayDotExports.cpp:Eco_Kernel_FlatArray_packSq8"
+        }
+      )
+    , ( ( "Eco", "FlatArray", "maxSq8Dot" )
+        -- Reads packed numeric rows and returns a scalar upper bound. No heap allocation or retention.
+      , { auditedPure
+            | params = [ PBorrowed, PBorrowed, PBorrowed ]
+            , gcAlloc = GcNone
+            , evidence = "system-kernel-cpp/src/eco-system/FlatArray/FlatArrayDotExports.cpp:Eco_Kernel_FlatArray_maxSq8Dot"
+        }
+      )
     , ( ( "Eco", "Dynamic", "isSupported" )
         -- Dynamic.isSupported: the True constant (plans/dynamic.md).
       , { auditedPure

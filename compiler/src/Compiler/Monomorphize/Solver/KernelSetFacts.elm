@@ -867,6 +867,21 @@ facts =
                 { scope = Inert
                 }
           )
+        , ( ( "Eco", "FlatArray", "dotFloat64Slice" )
+          , TypeFaithful
+                { scope = Inert
+                }
+          )
+        , ( ( "Eco", "FlatArray", "packSq8" )
+          , TypeFaithful
+                { scope = Inert
+                }
+          )
+        , ( ( "Eco", "FlatArray", "maxSq8Dot" )
+          , TypeFaithful
+                { scope = Inert
+                }
+          )
         , ( ( "Elm", "File", "mime" )
           , TypeFaithful
                 { scope = Inert

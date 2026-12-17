@@ -434,7 +434,10 @@ inspectingKernels =
       -- its value is a type-variable value only moved.
       List.map (\n -> ( ( "FNV", n ), Inspects [ ( "eco/system:Hash", "Hashed" ) ] )) [ "hashed", "value" ]
     , -- FlatArray: system-kernel-cpp/src/eco-system/FlatArray/FlatArrayExports.cpp bulk-converts Bytes and JsArray Float.
-      List.map (\n -> ( ( "FlatArray", n ), Inspects [ ( "elm/bytes:Bytes", "Bytes" ), ( "eco/system:JsArray", "JsArray" ) ] )) [ "decodeFloat64Array", "encodeFloat64Array" ]
+      List.map (\n -> ( ( "FlatArray", n ), Inspects [ ( "elm/bytes:Bytes", "Bytes" ), ( "eco/system:JsArray", "JsArray" ) ] )) [ "decodeFloat64Array", "encodeFloat64Array", "packSq8" ]
+    , [ ( ( "FlatArray", "dotFloat64Slice" ), Inspects [ ( "eco/system:JsArray", "JsArray" ) ] )
+      , ( ( "FlatArray", "maxSq8Dot" ), Inspects [ ( "elm/bytes:Bytes", "Bytes" ) ] )
+      ]
     , -- Json: elm-kernel-cpp/src/json/JsonExports.cpp
       List.map (\n -> ( ( "Json", n ), Inspects [ ( "elm/core:Array", "Array" ), ( "elm/core:Array", "Node" ), ( "elm/core:Elm.JsArray", "JsArray" ), ( "elm/core:Result", "Result" ), ( "elm/json:Json.Decode", "Decoder" ), ( "elm/json:Json.Decode", "Error" ), ( "elm/json:Json.Encode", "Value" ) ] )) [ "run", "runOnString" ]
     , -- Json: elm-kernel-cpp/src/json/JsonExports.cpp

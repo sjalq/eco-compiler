@@ -2,6 +2,7 @@ module FlatArray exposing
     ( FlatArray
     , empty, initialize, repeat, fromList, fromArray, fromBytesFloat64
     , isEmpty, length, get
+    , dotFloat64Slice, Sq8, packSq8, sq8Width, maxSq8Dot
     , append, slice
     , toList, toIndexedList, toArray, toIndexedArray, toBytesFloat64
     , map, indexedMap, foldl, foldr
@@ -31,6 +32,7 @@ In a JavaScript build a `FlatArray` is a JavaScript array.
 # Query
 
 @docs isEmpty, length, get
+@docs dotFloat64Slice, Sq8, packSq8, sq8Width, maxSq8Dot
 
 
 # Combining
@@ -314,3 +316,66 @@ kDecodeFloat64Array =
 kEncodeFloat64Array : Bool -> JsArray Float -> Bytes
 kEncodeFloat64Array =
     Eco.Kernel.FlatArray.encodeFloat64Array
+
+
+{-| Dot product of `count` elements starting at `offset` in the first array
+and at zero in the second. Uses four binary64 accumulators, combines
+`(s0 + s1) + (s2 + s3)`, then adds the remaining products. Returns NaN for
+out-of-bounds slices. The native loop allocates no heap objects.
+-}
+dotFloat64Slice : FlatArray Float -> Int -> FlatArray Float -> Int -> Float
+dotFloat64Slice (FlatArray data) offset (FlatArray query) count =
+    kDotFloat64Slice data offset query count
+
+
+kDotFloat64Slice : JsArray Float -> Int -> JsArray Float -> Int -> Float
+kDotFloat64Slice =
+    Eco.Kernel.FlatArray.dotFloat64Slice
+
+
+{-| Opaque, transient scalar-quantized unit vectors. Each row contains
+one signed byte per dimension, a binary64 scale, error radius and
+lossless copy of the largest coordinate with its index.
+-}
+type Sq8
+    = Sq8 Int Bytes
+
+
+{-| Pack complete, consecutive rows of 1 to 65536 dimensions. Invalid
+input, including squared norms more than 1e-8 from one, gives an empty
+screen that disables pruning. Never persist this private representation.
+-}
+packSq8 : Int -> FlatArray Float -> Sq8
+packSq8 width (FlatArray array) =
+    Sq8 width (kPackSq8 width array)
+
+
+kPackSq8 : Int -> JsArray Float -> Bytes
+kPackSq8 =
+    Eco.Kernel.FlatArray.packSq8
+
+
+{-| Byte count of the packed data.
+-}
+sq8Width : Sq8 -> Int
+sq8Width (Sq8 _ bytes) =
+    Bytes.width bytes
+
+
+{-| A conservative upper bound on any dot product between the first
+argument (one unit vector) and a matrix of unit vectors. Returns positive
+infinity if the inputs are empty or incompatible. Use only for rejecting
+strictly worse rows, and compute final scores from the original vectors.
+-}
+maxSq8Dot : Sq8 -> Sq8 -> Float
+maxSq8Dot (Sq8 dim query) (Sq8 width rows) =
+    if dim == width then
+        kMaxSq8Dot dim query rows
+
+    else
+        1.0 / 0.0
+
+
+kMaxSq8Dot : Int -> Bytes -> Bytes -> Float
+kMaxSq8Dot =
+    Eco.Kernel.FlatArray.maxSq8Dot
