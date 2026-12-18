@@ -24,8 +24,11 @@ Every divergence that a test shows lives in one E2E suite, `test/eco-divergence/
 carries a `-- DIVERGENCE:` line saying how Elm behaves instead, and its CHECK lines are eco's
 behaviour. Only the native harnesses run it; `test/scripts/run-elm-e2e.js`, which runs the
 plain-Elm suites under stock Elm, leaves it out.
-The other plain-Elm suites (`test/elm*`, including `test/elm-conformance`) hold only programs
-that behave the same under eco and Elm 0.19.1.
+The other plain-Elm suites (`test/elm*`, including `test/elm-conformance` and
+`test/elm-explorations`) hold only programs that behave the same under eco and Elm 0.19.1.
+Divergences of the elm-explorations kernels (linear-algebra, webgl, test, markdown, benchmark) live
+in `test/eco-divergence/` too: its `elm.json` lists those packages, and `eco/system` (a local
+package) for HTML serialisation with `Html.Dom`.
 
 ---
 
@@ -52,7 +55,7 @@ Elm's `Int` is a JavaScript number, a double. This gives:
   other base gives `0` (so `2 ^ -1 == 0` and `0 ^ -1 == 0`). This follows The Definition of
   Standard Elm, ruling A43; it is computed branch-free in `Elm::ecoIntPowNegative`
   (`runtime/src/allocator/IntArith.hpp`).
-- `x // 0 == 0`, and `minInt // -1` wraps to `minInt` (CGEN_084, `elm-kernel-cpp/src/core/Basics.cpp`, `idiv`).
+- `x // 0 == 0`, and `minInt // -1` wraps to `minInt` (CGEN_084, `elm-kernel/src/core/Basics.cpp`, `idiv`).
 - `truncate`, `round`, `floor` and `ceiling` all return the full 64-bit result.
 - Float → Int of NaN or ±Infinity, or of a value outside the i64 range: *TODO: decide the
   result.* Today `Basics::truncate` does `static_cast<long long>(std::trunc(x))`, which is
@@ -82,6 +85,50 @@ eco's Int has one zero. Elm's Int is a JS number, so some integer results are `-
 leaves a zero alone), `negate 0` and `0 * -1`. `-0` prints as `0` and `== 0` is `True`, so it shows
 only through a Float: `1 / toFloat n` is `-Infinity` in Elm and `Infinity` in eco. Pinned by
 `test/eco-divergence/src/IntNegativeZeroTest.elm`.
+
+### Integer literals of 2^63 or more
+
+An integer literal (written without `.` or an exponent) has type `number`, so it is an `Int` or a
+`Float` depending on its use.
+
+**Elm 0.19.1** reads the digits into a 64-bit Haskell `Int`, which wraps, and prints that value
+into the JavaScript at either type: `9223372036854775808` used as a `Float` is
+`-9223372036854775808` (checked 2026-12-17 with the toolchain's `elm` 0.19.1; `18446744073709551616`
+is `0`).
+
+**eco** (plans/eco-0.3.0-elm-exp-issue-fixes.md F3, decision D1):
+
+- At type `Int` a literal is its digits modulo 2^64, read as two's complement, in decimal and
+  hexadecimal, on every backend: `9223372036854775808` is `-9223372036854775808`,
+  `0xFFFFFFFFFFFFFFFF` is `-1`, `18446744073709551616` is `0` (`compiler/src/Data/Int64.elm`;
+  pinned by `compiler/tests/Compiler/Parse/NumberTest.elm` and
+  `test/eco-divergence/src/HexLiteralNegativeI64Test.elm`).
+- At type `Float` a literal is its exact value, however large, rounded once to the nearest Float
+  (ties to even), natively, on the JVM and in JavaScript output: `9223372036854775808` is 2^63
+  (`String.fromFloat` gives `"9223372036854776000"`), `0xFFFFFFFFFFFFFFFF` is 2^64 and
+  `9007199254740995` is 2^53 + 4. The parser keeps the literal's text, canonicalization keeps what
+  the `Int` loses (`Can.WideInt`, `Data.Int64.literalToFloat`), and the value is chosen where the
+  literal's type is known.
+- Natively and on the JVM that is at monomorphization, per specialisation (MONO_038): a
+  `number`-typed definition used at both types is the wrapped Int in its `Int` specialisation and
+  the exact value in its `Float` one, and a literal nothing fixes defaults to `Int` (MONO_028).
+- JavaScript output has one value per definition, so it uses the type the type checker finds: the
+  wrapped Int only where the literal's type is `Int`; otherwise its exact value, also where the
+  type stays a `number` variable. So in JavaScript a `number`-typed definition used at `Int` is the
+  exact value too, and `Debug.log "x" 9223372036854775808`, whose literal nothing fixes, prints
+  `9223372036854776000` there and `-9223372036854775808` natively. (In JavaScript an `Int` beyond
+  2^53 is inexact anyway.)
+- The JavaScript-hosted compiler (Stage 1) cannot hold an `Int` that needs more than 53 significant
+  bits. It accepts such a literal in an expression and gives it its exact value at `Float`; a use at
+  `Int` stops monomorphization (native or JVM output) with `INEXACT INTEGER`, and JavaScript output
+  gets the nearest double. In a pattern, which is always an `Int`, it is still the parse error
+  `NumberInexactOnHost`. The native compiler holds every such literal exactly.
+
+Pinned by `test/elm-conformance/src/LargeIntLiteralAtFloatTest.elm` (native, JVM, JavaScript),
+`test/elm/src/LargeIntLiteralIntAndFloatTest.elm` (native, JVM: both types in one program), and the
+unit tests `compiler/tests/Data/Int64Test.elm`,
+`compiler/tests/Compiler/Monomorphize/LargeIntLiteralAtFloatTest.elm` (both engines) and
+`compiler/tests/Compiler/LocalOpt/Erased/LargeIntLiteralTest.elm`.
 
 ---
 
@@ -185,7 +232,7 @@ confirmed, add an E2E test (`(nan, nan) == (nan, nan)` is `False`, both shared a
 
 Elm throws a runtime error ("Trying to use `(==)` on functions") unless the two operands are the
 same function object. eco returns `True` for the same closure object and `False` otherwise
-(`elm-kernel-cpp/src/core/Utils.cpp`, `eqHelp`, `Tag_Closure`), at any depth: functions nested in
+(`elm-kernel/src/core/Utils.cpp`, `eqHelp`, `Tag_Closure`), at any depth: functions nested in
 records, custom types, `Maybe` and `Dict` values compare the same way. This is decided (D24 of
 `plans/kernel-lib-bug-fixes.md`) and fits the total-functions principle, but a program that crashes
 in Elm runs on in eco. The type checker does not reject it. Pinned by
@@ -259,8 +306,6 @@ there, with the report titles shown; eco's JavaScript target compiles them as El
   source can exceed it. For example, 700 local identity functions each used at `Int`, `String`
   and `Float` inside one lambda give 2,100 captures. The report advises moving such functions to
   the top level. (`MonoFailsCases` "Closure stage limit")
-- *GLSL shaders* (`MONOMORPHIZATION ERROR`, "unsupported: shader"). The native backend has no
-  WebGL. (`MonoFailsCases` "Unsupported expressions")
 
 **Ill-typed unannotated recursive groups, on every target.** Elm 0.19.1 accepts some ill-typed
 groups of unannotated, mutually recursive functions; eco rejects them with `TYPE MISMATCH`.
@@ -349,7 +394,7 @@ Elm's `Parser.int` and `Parser.number` accumulate the digits in a JS double, so 
 in every base: `0x7FFFFFFFFFFFFFFF` gives `Ok 9223372036854775807`, `0xFFFFFFFFFFFFFFFF` and 64
 binary ones give `Ok -1`, `0x10000000000000000` gives `Ok 0`, and the decimal
 `99999999999999999999` gives `Ok 7766279631452241919`. The kernel computes it unsigned
-(`consumeBase`, `consumeBase16` in `elm-kernel-cpp/src/parser/ParserExports.cpp`), so the wrap is
+(`consumeBase`, `consumeBase16` in `elm-kernel/src/parser/ParserExports.cpp`), so the wrap is
 well defined. A literal that fits in 64 bits reads as in Elm. (`ParserIntOverflowTest` in
 `test/elm-parser`)
 
@@ -369,10 +414,123 @@ JS kernel). A `Regex` is a JS `RegExp`, which has none, so any two `Regex` value
 whatever their patterns and flags: `Regex.fromString "a" == Regex.fromString "b"` and
 `Regex.never == Regex.fromString "a"` are both `True` (read from the kernel source, not run on
 node). eco interns compiled regexes by pattern and flags (decision D8 of
-`plans/kernel-lib-bug-fixes.md`; `elm-kernel-cpp/src/regex/RegexExports.cpp`), so two `Regex`
+`plans/kernel-lib-bug-fixes.md`; `elm-kernel/src/regex/RegexExports.cpp`), so two `Regex`
 values are equal exactly when they were built from the same pattern with the same `caseInsensitive`
 and `multiline` options: equal patterns compare `True` as in Elm, different ones `False`. (The
 interning is pinned by `regex-kernel/equal-pattern-and-flags-intern-to-one-id` in `test/kernel/RegexKernelTest.cpp`.)
+
+### 4.10 Field order in `Debug.toString` of a kernel-built record
+
+Elm's `_Debug_toAnsiString` prints a record's fields in the JavaScript object's insertion order.
+Records that Elm code builds have their fields sorted by name, but a JS kernel may build one in any
+order: elm-explorations/linear-algebra's `MJS.js` builds `Math.Vector4.toRecord`'s result as
+`{ x, y, z, w }` and `Math.Matrix4.toRecord`'s column by column (`m11, m21, m31, m41, m12, ...`), and
+Elm prints them in that order. eco lays out every record by field name (`computeRecordLayout`),
+whoever builds it, and prints it in that order: `{ w = 4, x = 1, y = 2, z = 3 }`. The values are the
+same; only the printed order differs. Pinned by `test/eco-divergence/src/LinearAlgebraRecordOrderTest.elm`.
+
+### 4.11 A crash inside an elm-explorations/test test
+
+elm-explorations/test's `Test.Runner` runs each test through `Elm.Kernel.Test.runThunk`, which in
+JavaScript catches any exception and fails the test with "This test failed because it threw an
+exception: \"<the exception's text>\"". Natively eco cannot catch (D8): `Debug.todo`, a runtime crash
+or unbounded recursion inside a test ends the whole process, as it does anywhere else (exit 1 with
+`Debug.todo: <msg>`, or SIGSEGV for the overflow). On the JVM `runThunk` catches them (ruling M1): a
+crash fails the test with `Error: <msg>`, as in JavaScript; a stack overflow with node's
+`RangeError: Maximum call stack size exceeded`; and `Debug.todo` with `Error: TODO: <msg>`, where
+JavaScript's text also names the module and the region, which eco does not carry
+(plans/eco-0.3.0-elm-explorations-05-test-kernels.md). Pinned by `test/eco-elm-explorations/src/`
+`TestRunThunkTodoNativeTest.elm`, `TestRunThunkTodoCaughtTest.elm` and `TestRunThunkStackOverflowTest.elm`.
+
+### 4.12 A crash inside a measured function of elm-explorations/benchmark
+
+`Benchmark.LowLevel.sample n op` runs `op` n times inside a `try` in JavaScript: a `RangeError` (stack
+overflow) fails the Task with `StackOverflow`, any other exception with `UnknownError <message>`, and the
+benchmark ends as a `MeasurementError`. eco's kernels catch nothing, natively or on the JVM (its `ElmCrash`
+is thrown only inside `Test.runThunk`, and a Task body never runs there): `sample` never fails, and a crash
+in `op` (`Debug.todo`, a failed `case`) ends the program with the crash's own message and exit status 1, the
+same on both backends. eco never builds `StackOverflow` or `UnknownError`; deep recursion in `op` behaves as
+deep recursion anywhere else (5.9) (plans/eco-0.3.0-elm-explorations-06-benchmark-kernel.md, B3). Pinned by
+`test/eco-divergence/src/BenchmarkCrashInThunkTest.elm`.
+
+### 4.13 elm-explorations/markdown: a node tree from a CommonMark parser, not `marked`'s markup
+
+`Markdown.toHtmlWith` in JavaScript is a virtual-dom widget: in a browser it renders the source with the
+`marked` 0.3 bundled in the package and sets the result as its `div`'s `innerHTML`; `Html.Dom.htmlToString`
+on the JS target writes only the empty `div` with the caller's attributes. Natively and on the JVM there is
+no DOM and a node cannot hold raw markup (VDOM_005), so eco's kernel returns an ordinary virtual-dom tree,
+`div` with the caller's facts and children built from a CommonMark parse (md4c natively, commonmark-java on
+the JVM, both patched to agree; plans/eco-0.3.0-elm-explorations-07-markdown-kernel.md). The tree follows
+marked's output shapes (newlines, list items, code classes, heading ids, table alignment, smartypants,
+sanitize), so for most documents `htmlToString` prints marked's text; `test/scripts/marked-reference.js`
+compares a case with marked. The differences, each pinned by a `test/eco-divergence/src/Markdown*Test.elm`
+whose `-- DIVERGENCE:` line quotes marked's output:
+
+- **Raw HTML is never markup.** With `sanitize = False` marked passes HTML blocks and inline HTML
+  through; eco keeps them as text, which the writer escapes (`MarkdownRawHtmlTest`). With `sanitize = True`
+  both escape it; an HTML block becomes a paragraph whose inline markdown is rendered, as in marked.
+- **CommonMark, not marked's grammar.** Fences without `githubFlavored` (`MarkdownFencesWithoutGfmTest`),
+  a multi-word fence info string (`MarkdownMultiWordFenceTest`), `***both***` nesting
+  (`MarkdownStrongEmphasisTest`), block quotes separated by a blank line (`MarkdownAdjacentBlockquotesTest`),
+  list looseness decided per list (`MarkdownMixedLooseListTest`), list item indentation
+  (`MarkdownListIndentTest`), a backslash hard break (`MarkdownBackslashHardBreakTest`), a header-only table
+  (`MarkdownHeaderOnlyTableTest`), and parentheses in a link destination
+  (`MarkdownJavascriptLinkParensTest`).
+- **No bare-URL autolinks.** marked's GFM mode links a bare URL; eco does not (`MarkdownBareUrlTest`).
+- **Text, not source, in derived values.** A heading's `id` comes from its plain text
+  (`MarkdownHeadingSlugTest`); an image's `alt` is its description's plain text (`MarkdownImageAltTest`);
+  entity references are decoded into the text (`MarkdownEntityTest`).
+- **Email autolinks are not mangled.** marked writes the address as random character references; eco
+  writes a plain `mailto:` link (`MarkdownEmailAutolinkTest`).
+
+`defaultHighlighting` has no effect, as in marked without highlight.js. On the JS target the package's own
+kernel is used, unchanged (`test/eco-elm-explorations/src/MarkdownJsWidgetTest.elm`).
+
+### 4.14 elm-explorations/webgl: WebGL never renders; `Texture.load` always fails
+
+In a browser `WebGL.toHtml` / `toHtmlWith` is a virtual-dom widget that draws the entities into a live
+`canvas` with a WebGL context, or shows an "Enable WebGL" link when there is none; `Texture.load` loads an
+image. Natively and on the JVM there is no GPU and no DOM, so eco builds the values and renders nothing
+(plans/eco-0.3.0-elm-explorations-08-webgl-kernel.md, decision D2):
+
+- A `[glsl| |]` shader is an ordinary value: monomorphization turns it into a call of the kernel
+  `Elm.Kernel.WebGL.shader` (before 0.3.0 the native build rejected every shader with
+  `MONOMORPHIZATION ERROR`). Meshes, settings, options and entities are ordinary values too.
+- `toHtml` is an empty `canvas` element with the caller's attributes: `Html.Dom.htmlToString` writes
+  `<canvas width="400" height="300"></canvas>` (`test/eco-divergence/src/WebGLToHtmlCanvasTest.elm`). On
+  the JS target the package's own kernel is used, and `htmlToString` writes the widget as a `div` with the
+  attributes (`test/eco-elm-explorations/src/WebGLJsWidgetTest.elm`).
+- `Texture.load` and `loadWith` fail with `LoadError` and do no IO; the program goes on. `Texture.size`
+  cannot be reached, since no `Texture` exists. On node the package's JS kernel throws a `ReferenceError`
+  (`Image` is undefined).
+- `Debug.toString` or `==` of a `Shader` or an `Entity` sees eco's fields (the source and names, the
+  entity's arguments), not the JavaScript objects Elm prints.
+
+### 4.15 elm-explorations/test: `Html.map` of a primitive message over a tuple or record handler
+
+`Test.Html.Event` decodes an event through `Test.Html.Internal.Inert.taggedEventDecoder`, which maps each
+`Html.map` tagger over the handler with `Inert.mapHandler`: `Json.Decode.map f` for a `Normal` handler,
+`Json.Decode.map (Tuple.mapFirst f)` for a `MayStopPropagation` / `MayPreventDefault` handler (from
+`stopPropagationOn` / `preventDefaultOn`, a `( msg, Bool )` tuple), and a record lambda for a `Custom` handler
+(from `Html.Events.custom`, `{ message, stopPropagation, preventDefault }`). The kernels make up the message
+type there (`taggerFunction : Tagger -> (a -> msg)`), so `mapHandler` is compiled at an erased message
+type: `Tuple.mapFirst` at the layout `tuple2:v:v`, the record lambda at `record:3:v:v:v`. The decoder,
+though, built the tuple or record at its real type, `( Int, Bool )` with the Int unboxed. Compiled readers
+use the static layout only (HEAP_046, MONO_029), so the Int is read as a pointer. In JavaScript every field
+is a value and the test passes.
+
+So `Html.map f` over a `stopPropagationOn`, `preventDefaultOn` or `custom` handler whose own message (the decoder's,
+before the map) is an `Int`, `Float` or `Char` fails: natively a SIGSEGV (the tuple case) or an assertion in
+`spliceArgsForSaturatedCall`, which is handed the raw Int as a closure argument (the record case); on the
+JVM a `ClassCastException` (the tuple's shape class `Tuple2JO`, or the record's `RecordJO2`, cast to the
+all-`Object` `Tuple2OO` / `RecordO3` the reader expects). A custom-type, `String` or other boxed message
+works, as does `Html.Attributes.map` over the same handlers (HtmlAsJson's kernel composes those taggers
+and reads each value's kind), and `Html.map` over an ordinary `on` / `onClick` handler of any message
+type (the Json kernel applies the tagger itself, at the message's own kind; plans/eco-0.3.0-elm-exp-issue-fixes.md
+F5). The real fix, forwarding `Inert.mapHandler` to HtmlAsJson's kind-aware mapping, needs a
+package-definition-to-kernel override that eco does not have; it is an open defect (D2, plans/eco-0.3.0-elm-explorations.md
+Part 6). Pinned by `test/elm-explorations/src/TestHtmlEventMapPrimitiveHandlerTest.elm` (`-- XFAIL-NATIVE:`,
+`-- SKIP-JVM:`; it passes in JavaScript).
 
 ---
 
@@ -393,7 +551,7 @@ differs at the edges. *TODO: build an accept/reject table for both.*
 
 ### 5.3 Regex engine
 
-eco uses SRELL (`elm-kernel-cpp/src/regex/`). Elm uses the host JS engine. Both aim at
+eco uses SRELL (`elm-kernel/src/regex/`). Elm uses the host JS engine. Both aim at
 ECMAScript syntax and both match UTF-16 code units (§4.8 has the one known difference, in
 case-insensitive matching), but they may differ on Unicode property escapes, lookbehind and
 `\w`/`\b` with non-ASCII input. Elm's behaviour itself depends on the browser version.
@@ -472,17 +630,23 @@ what eco guarantees.*
 | `(\x -> x) == (\x -> x)` | runtime error | `False` |
 | `Debug.log` with `--optimize` | compile error | allowed, output kept |
 | `String.toInt "9007199254740993"` | rounded | exact |
+| `9223372036854775808` used as a `Float` | `-9223372036854775808` (the literal wraps) | `9223372036854775808` (exact, rounded once); as an `Int`, `-9223372036854775808` in both (1) |
 | `Json.Decode.int` on `9223372036854775808` / `1e300` | `Ok` (a double in an Int) | `Err` (outside 64 bits) |
 | `Parser.number` on `0xFFFFFFFFFFFFFFFF` | `Ok 18446744073709552000` (rounded) | `Ok -1` (low 64 bits) |
 | `Regex` case-insensitive `s` against U+017F | no match | match (Unicode case folding) |
 | `Regex.fromString "a" == Regex.fromString "b"` | `True` (any two Regex are equal) | `False` (equal only for the same pattern and options) |
+| `Debug.toString (Math.Vector4.toRecord v)` | `{ x = .., y = .., z = .., w = .. }` (the kernel's insertion order) | `{ w = .., x = .., y = .., z = .. }` (sorted by name) |
+| `Debug.todo` or a crash inside an elm-explorations/test test | the test fails ("threw an exception") | native: the process ends; JVM: the test fails (`Error: TODO: <msg>` without module and region) |
+| `Debug.todo` or a crash inside the function `Benchmark.LowLevel.sample` measures | the Task fails with `UnknownError` (`StackOverflow` for a `RangeError`) | the program ends (native and JVM) |
+| `Markdown.toHtml` | a widget rendering `marked`'s markup into `innerHTML` (empty `div` in `htmlToString`) | native and JVM: a node tree from a CommonMark parse, raw HTML escaped (4.13) |
+| `WebGL.toHtml` | a live WebGL canvas (an "Enable WebGL" link without a context) | native and JVM: an empty `canvas` with the attributes; `Texture.load` fails with `LoadError` (4.14) |
+| `Html.map` of an `Int`, `Float` or `Char` message over a `stopPropagationOn`, `preventDefaultOn` or `custom` handler, in elm-explorations/test | works | native: SIGSEGV or an assertion; JVM: `ClassCastException` (4.15, open defect) |
 | `Bitwise` width | 32-bit | *TODO* |
 | `Random` sequences for a seed | reference | *TODO* (may differ) |
 | Deep recursion | `RangeError` at ~10k frames | larger limit, SIGSEGV |
 | Polymorphic recursion | compiles and runs | native: `MONOMORPHIZATION ERROR`; JS target: compiles |
 | Closure of over 2047 parameters and captures after specialization | compiles | native: `STAGE ARITY LIMIT` |
 | Function, closure, record or constructor over the size limits in the source | compiles | `TOO MANY …` (every target) |
-| GLSL shader | compiles | native: `MONOMORPHIZATION ERROR`; JS target: compiles |
 | Ill-typed unannotated recursive group | accepted, may crash at run time | `TYPE MISMATCH` |
 | Later member of an exposed unannotated recursive group used from another module | compiler crash | compiles |
 | `Time.getZoneName` with `TZ=CET-1CEST,…` / `TZ=:/usr/share/zoneinfo/Europe/Paris` | `Name "UTC"` / `Name undefined` | `Offset 60` (or `120`) / `Name "Europe/Paris"` |

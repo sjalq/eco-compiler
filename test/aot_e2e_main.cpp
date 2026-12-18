@@ -49,6 +49,7 @@
 #include <iterator>
 #include <mutex>
 #include <optional>
+#include <set>
 #include <sstream>
 #include <string>
 #include <thread>
@@ -99,9 +100,10 @@ Color g_color{ static_cast<bool>(isatty(fileno(stdout))) };
 
 const char* ECO_BOOT_2_RUNNER = BUILD_DIR "/compiler/build-kernel/bin/eco-boot-2-runner.js";
 const char* ECO_BOOT_NATIVE   = BUILD_DIR "/runtime/src/codegen/eco-boot-native";
-const char* ECO_KERNEL_DIR    = REPO_ROOT "/eco-kernel-cpp";
-const char* ECO_SYSTEM_DIR    = REPO_ROOT "/system-kernel-cpp";
-const char* ECO_EXPERIMENTAL_DIR = REPO_ROOT "/experimental-kernel-cpp";
+const char* ECO_KERNEL_DIR    = REPO_ROOT "/eco-kernel";
+const char* ECO_SYSTEM_DIR    = REPO_ROOT "/system-kernel";
+const char* ECO_EXPERIMENTAL_DIR = REPO_ROOT "/experimental-kernel";
+const char* ECO_TEST_PACKAGE_DIR = REPO_ROOT "/eco-test/package";
 const char* ECO_AOT_PORT_HOST = AOT_PORT_HOST;
 
 bool preflight() {
@@ -173,6 +175,7 @@ const std::vector<std::string>& aot_test_packages() {
             "elm", "elm-bytes", "eco-kernel", "eco-system", "elm-core", "elm-html", "elm-http",
             "elm-json", "elm-parser", "elm-regex", "elm-time", "elm-url", "elm-conformance", "eco-divergence",
             "eco-mlir", "eco-elm", "eco-elm-bytes", "eco-elm-core", "eco-elm-json", "eco-elm-regex", "eco-elm-conformance",
+            "elm-explorations", "eco-elm-explorations",
         };
     }();
     return pkgs;
@@ -327,16 +330,27 @@ std::string truncated_tail(const std::string& s, std::size_t cap = 4096) {
     return "... (truncated) ...\n" + s.substr(s.size() - cap);
 }
 
+// Returns whether `ECO_E2E_DEV_MODE` asks for dev mode (set, not empty and not `0`): the
+// programs are compiled without `--optimize` and lowered at `-O0`, as `eco make` builds them in
+// dev mode (plans/dev-and-optimized-modes.md, phase 3). The MLIR caches under build/test do not
+// record the mode: wipe them when switching.
+bool e2eDevMode() {
+    const char* e = std::getenv("ECO_E2E_DEV_MODE");
+    return e && *e && !(e[0] == '0' && e[1] == '\0');
+}
+
 ProcResult compile_to_mlir(const TestCase& tc, const std::string& mlir_out) {
     // Per-test builddir name (under <pkg>/eco-stuff/<version>/<name>/, which
     // holds that test's d.dat/i.dat AND its per-module .eci/.ecot) so
     // concurrent compiles don't share caches.
     const std::string builddir = "aot_e2e_" + tc.stem;
 
-    // Local package per test package: eco-system tests import eco/system
-    // (and not eco/kernel), and eco/experimental for Dynamic and Json.Auto;
-    // every other package gets eco/kernel as before.
-    const bool ecoSystem = tc.package_name == "eco-system";
+    // Local package per test package: the eco-system and eco-elm-explorations tests import
+    // eco/system (and not eco/kernel), and eco/experimental (Dynamic, Json.Auto); every other
+    // package gets eco/kernel as before, and eco-divergence also gets eco/system (its elm.json
+    // lists it, for Html.Dom's HTML serialisation).
+    static const std::set<std::string> kEcoSystemPackages = {"eco-system", "eco-elm-explorations"};
+    const bool ecoSystem = kEcoSystemPackages.count(tc.package_name) != 0;
     const std::string local_package =
         ecoSystem
             ? std::string("--local-package=eco/system=") + ECO_SYSTEM_DIR
@@ -347,13 +361,24 @@ ProcResult compile_to_mlir(const TestCase& tc, const std::string& mlir_out) {
         "sh", "-c", kNodeBigStackScript, "sh",
         ECO_BOOT_2_RUNNER,
         "make",
-        "--optimize",
         std::string("--builddir=") + builddir,
         "--kernel-package", "eco/compiler",
         local_package,
     };
     if (ecoSystem)
         argv.push_back(std::string("--local-package=eco/experimental=") + ECO_EXPERIMENTAL_DIR);
+    if (tc.package_name == "eco-divergence")
+        argv.push_back(std::string("--local-package=eco/system=") + ECO_SYSTEM_DIR);
+    // eco-elm-explorations also depends on eco/test (the eco-test worker, EcoTestWorkerTest).
+    if (tc.package_name == "eco-elm-explorations")
+        argv.push_back(std::string("--local-package=eco/test=") + ECO_TEST_PACKAGE_DIR);
+    // Optimized mode, with Debug allowed (the test programs print through Debug.log), unless
+    // ECO_E2E_DEV_MODE asks for dev mode, which allows Debug without a flag
+    // (plans/dev-and-optimized-modes.md).
+    if (!e2eDevMode()) {
+        argv.push_back("--optimize");
+        argv.push_back("--debug");
+    }
     argv.push_back(std::string("--output=") + mlir_out);
     argv.push_back(tc.elm_file);
     std::vector<std::string> env = {
@@ -369,6 +394,8 @@ ProcResult lower_to_elf(const std::string& mlir_in, const std::string& elf_out,
         mlir_in,
         "-o", elf_out,
     };
+    if (e2eDevMode())
+        argv.push_back("-O=0");
     // Test hook: inject extra eco-boot-native flags (e.g.
     // ECO_AOT_EXTRA_FLAGS="--parallel-opt=dev") to validate the AOT backend
     // under different codegen configurations without touching the harness.

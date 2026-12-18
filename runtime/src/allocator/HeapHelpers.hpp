@@ -1126,7 +1126,7 @@ struct ListChainReverseWriter {
 // Returns the list of the boxed values in `rooted`, first to last. Each value is read from `rooted` after
 // the allocations before it, so it is current when stored.
 //
-// When `eco_g_list_chunks` is set, there are at least 4 values and `chunkChainFits` allows, the list is
+// When `eco_g_list_chunks` is set, there are at least LIST_CHUNK_MIN_ELEMS values and `chunkChainFits` allows, the list is
 // one chunk chain; otherwise it is cons cells. A GC point.
 inline HPointer listFromPointers(const RootedSlots& rooted ECO_G1_SITE_PARAM) {
     HPointer result = listNil();
@@ -1136,7 +1136,7 @@ inline HPointer listFromPointers(const RootedSlots& rooted ECO_G1_SITE_PARAM) {
     const u32 n = static_cast<u32>(rooted.size());
 
     // The values are read from the rooted buffer after the chain is allocated; the fill does not allocate.
-    if (eco_g_list_chunks && n >= 4 && chunkChainFits(n)) {
+    if (eco_g_list_chunks && n >= LIST_CHUNK_MIN_ELEMS && chunkChainFits(n)) {
         HPointer head = listChunkChain(n, 0, listNil());
         ListChainWriter w(head);
         for (u32 i = 0; i < n; ++i) {
@@ -1169,7 +1169,7 @@ inline HPointer listFromPointers(const std::vector<HPointer>& elements ECO_G1_SI
 // chain under the same conditions as `listFromPointers`, and cons cells otherwise. A GC point.
 inline HPointer listFromInts(const std::vector<i64>& elements) {
     // Int slots hold no pointers, so nothing needs rooting.
-    if (eco_g_list_chunks && elements.size() >= 4 &&
+    if (eco_g_list_chunks && elements.size() >= LIST_CHUNK_MIN_ELEMS &&
         chunkChainFits(static_cast<u32>(elements.size()))) {
         u32 n = static_cast<u32>(elements.size());
         HPointer head = listChunkChain(n, 1, listNil());
@@ -1231,7 +1231,7 @@ inline HPointer listFromUnboxables(
     const u32 n = static_cast<u32>(elems.size());
 
     // The values are read from `elems` after the chain is allocated; the fill does not allocate.
-    if (eco_g_list_chunks && n >= 4 && chunkChainFits(n) && elems.uniform()) {
+    if (eco_g_list_chunks && n >= LIST_CHUNK_MIN_ELEMS && chunkChainFits(n) && elems.uniform()) {
         u8 kind = elems.kind(0);
         HPointer head = listChunkChain(n, kind, result);
         ListChainWriter w(head);
@@ -2075,7 +2075,7 @@ static constexpr u16 CTOR_StackFrame = 0xFFFE;
 // The constructor index of an effect router.
 static constexpr u16 CTOR_Router     = 0xFFFC;
 // The reserved constructor tags (Heap.hpp, next to `CONSTANT_TAG`) are pairwise distinct. 0xFFFF is
-// `CTOR_DICT_RBNODE` in elm-kernel-cpp.
+// `CTOR_DICT_RBNODE` in elm-kernel.
 static_assert(CTOR_Router != CONSTANT_TAG && CTOR_StackFrame != CONSTANT_TAG,
               "a runtime constructor tag equals CONSTANT_TAG");
 static_assert(CTOR_Router != CTOR_StackFrame && CTOR_Router != 0xFFFF && CTOR_StackFrame != 0xFFFF,
@@ -2337,6 +2337,88 @@ inline bool isByteBufferSlice(void* obj) {
 // Returns whether the heap object `obj` is an array.
 inline bool isArray(void* obj) {
     return getTag(obj) == Tag_Array;
+}
+
+// ============================================================================
+// Tensor Allocation (HEAP_099)
+// ============================================================================
+
+// Reports a tensor of `n` elements, more than `kTensorMaxElements`, and aborts. Kernels check shapes first
+// and fail in Elm terms; this and `tensorShapeInvalid` are the backstops of `allocTensorBlank`.
+[[noreturn]] inline void tensorTooLarge(long long n) {
+    std::fprintf(stderr, "[eco] FATAL: tensor of %lld elements exceeds the limit (HEAP_099)\n", n);
+    std::fflush(stderr);
+    std::abort();
+}
+
+// Reports an invalid tensor dtype, rank or dimension (`what`) of value `n`, and aborts.
+[[noreturn]] inline void tensorShapeInvalid(const char* what, long long n) {
+    std::fprintf(stderr, "[eco] FATAL: tensor %s %lld is invalid (HEAP_099)\n", what, n);
+    std::fflush(stderr);
+    std::abort();
+}
+
+/**
+ * A new tensor whose elements are not written yet (HEAP_099).
+ *
+ * `hp` is the tensor, an HPointer the caller must root as any other. `obj` and `data` point into the
+ * object and are valid until the next allocation on this thread (a small tensor lives in the nursery and
+ * moves); the caller writes every element before anything else allocates, or re-resolves `hp` afterwards.
+ */
+struct BlankTensor {
+    HPointer hp;
+    ElmTensor* obj;
+    u8* data;
+};
+
+// Allocates a tensor of element type `dtype` (a `TensorDType`) and shape `dims[0, rank)`, with `dtype`,
+// `rank`, `dims`, `flags` and `reserved` written and the elements not. A GC point: the caller roots every
+// HPointer it holds across it. `dims` must not point into the collected heap. `header.size` is already
+// final (`initHeaderForTag`). The last word of the object is zeroed, so the padding after the last element
+// is 0 and a tensor's bytes are deterministic.
+//
+// Aborts (`tensorShapeInvalid`, `tensorTooLarge`) on an unknown dtype, a rank above `kTensorMaxRank`, a negative dimension,
+// or more than `kTensorMaxElements` elements (including an overflowing product).
+inline BlankTensor allocTensorBlank(u8 dtype, u32 rank, const i64* dims) {
+    if (dtype > TDT_Bool) tensorShapeInvalid("dtype", dtype);
+    if (rank > kTensorMaxRank) tensorShapeInvalid("rank", rank);
+    i64 count = 1;
+    bool empty = false;
+    for (u32 i = 0; i < rank; i++) {
+        if (dims[i] < 0) tensorShapeInvalid("dimension", dims[i]);
+        if (dims[i] == 0) empty = true;
+    }
+    if (empty) count = 0;
+    for (u32 i = 0; i < rank && !empty; i++) {
+        // An overflowing product is reported as the first count past the limit.
+        if (__builtin_mul_overflow(count, dims[i], &count)) tensorTooLarge(kTensorMaxElements + 1);
+        if (count > kTensorMaxElements) tensorTooLarge(count);
+    }
+    const u64 words = tensorTailWords(static_cast<u8>(rank), count, dtype);
+    const u64 bytes = sizeof(ElmTensor) + words * 8;
+
+    ElmTensor* t = static_cast<ElmTensor*>(eco_alloc_with_roots(Tag_Tensor, bytes, nullptr, 0, 0));
+    assert(t->header.tag == Tag_Tensor && t->header.size == words);
+    // zeroNewObject clears only the header word: zero the last word first (dims may overwrite it).
+    std::memset(reinterpret_cast<char*>(t) + bytes - 8, 0, 8);
+    t->dtype = dtype;
+    t->rank = static_cast<u8>(rank);
+    t->flags = 0;
+    t->reserved = 0;
+    for (u32 i = 0; i < rank; i++) t->dims[i] = dims[i];
+    return BlankTensor{Allocator::instance().wrap(t), t, tensorData(t)};
+}
+
+// Returns whether the heap object `obj` is a tensor.
+inline bool isTensor(void* obj) {
+    return getTag(obj) == Tag_Tensor;
+}
+
+// Returns the ElmTensor `v` refers to; `v` must be a tensor (asserted). Valid until the next allocation.
+inline const ElmTensor* tensorOf(HPointer v) {
+    void* obj = Allocator::resolveFast(v);
+    assert(getTag(obj) == Tag_Tensor && "tensorOf: not a tensor (HEAP_099)");
+    return static_cast<const ElmTensor*>(obj);
 }
 
 } // namespace alloc

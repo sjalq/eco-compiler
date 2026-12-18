@@ -1,3 +1,7 @@
+# The native backend's tests (the `test`, stress-test, mlir-equivalence and aot-e2e-runner binaries
+# and their package links); the JVM backend's E2E targets follow, under ECO_JVM_BACKEND.
+if(ECO_NATIVE_BACKEND)
+
 include_directories(../runtime/src/allocator/)
 include_directories(${CMAKE_CURRENT_SOURCE_DIR})
 
@@ -35,6 +39,8 @@ set(ELM_TEST_PACKAGES
     eco-elm-json
     eco-elm-regex
     eco-elm-conformance
+    elm-explorations
+    eco-elm-explorations
     stress-elm
 )
 include(${CMAKE_SOURCE_DIR}/cmake/EcoCreateDirLink.cmake)
@@ -153,10 +159,12 @@ add_executable(test
         allocator/StringHashSlotTest.cpp
         allocator/StringHashComposeTest.cpp
         allocator/HashedValueTest.cpp
+        allocator/TensorObjectTest.cpp
         allocator/RootedSlotsTest.cpp
         allocator/TypeGraphTest.cpp
         allocator/SnapshotTest.cpp
         allocator/StackUnwindTest.cpp
+        allocator/StackMapTest.cpp
         support/NoCfiThunk.cpp
         embed/EcoValueTest.cpp
         embed/EcoBuilderTest.cpp
@@ -211,6 +219,11 @@ add_executable(test
         kernel/UtilsCompareTest.cpp
         kernel/VirtualDomKernelTest.cpp
         kernel/JsonKernelTest.cpp
+        kernel/MJSKernelTest.cpp
+        kernel/HtmlAsJsonKernelTest.cpp
+        kernel/TestRunnerKernelTest.cpp
+        kernel/MarkdownTreeTest.cpp
+        kernel/TensorOpsTest.cpp
         platform/PlatformServicesTest.cpp
         platform/SpawnTest.cpp
         platform/SchedulerPidTest.cpp
@@ -253,8 +266,8 @@ endif()
 # uses this to anchor the compiler's cwd, so eco-stuff/ and elm-stuff/ land
 # under ${CMAKE_BINARY_DIR}/test/<pkg>/ rather than in the source tree.
 #
-# REPO_ROOT locates the in-tree eco/elm kernel packages (eco-kernel-cpp/,
-# elm-kernel-cpp/) so EcoKernelTest / StressElmTest can pass them via
+# REPO_ROOT locates the in-tree eco/elm kernel packages (eco-kernel/,
+# elm-kernel/) so EcoKernelTest / StressElmTest can pass them via
 # --local-package eco/kernel=... — replaces an older hardcoded /work path
 # (the Docker image's source root) that fails outside the container.
 target_compile_definitions(test PRIVATE
@@ -347,6 +360,19 @@ function(eco_test_link_eco_system tgt)
     foreach(mod ${ECO_EXPERIMENTAL_MODS})
         if(TARGET EcoExperimental_${mod})
             list(APPEND _libs EcoExperimental_${mod})
+        endif()
+    endforeach()
+    # The elm-explorations kernels (ElmExplorations_*, elm-explorations-kernel/) the same way: the JIT
+    # finds their Elm_Kernel_* symbols by dlsym, with no KERNEL_SYM rows.
+    foreach(mod ${ECO_EXPLORATIONS_KERNEL_MODS})
+        if(TARGET ElmExplorations_${mod})
+            list(APPEND _libs ElmExplorations_${mod})
+        endif()
+    endforeach()
+    # eco/test's kernels (EcoTest_*, eco-test/package/cpp/) the same way.
+    foreach(mod ${ECO_TEST_MODS})
+        if(TARGET EcoTest_${mod})
+            list(APPEND _libs EcoTest_${mod})
         endif()
     endforeach()
     if(NOT _libs)
@@ -567,6 +593,112 @@ add_custom_target(run-aot-e2e
 )
 endif() # NOT WIN32 (mlir-equivalence + aot-e2e-runner)
 
+endif() # ECO_NATIVE_BACKEND (native tests)
+
+# The JVM self-tests and the box census agent (test/jvm/CMakeLists.txt: jvm-selftest,
+# jvm-box-census), before the E2E targets below that depend on jvm-box-census.
+if(ECO_JVM_BACKEND)
+    add_subdirectory(jvm)
+endif()
+
+# The JVM backend's E2E runner (plans/jvm-backend-07-e2e-runner.md, plans/jvm-phase2-03-runner.md),
+# a sibling of run-js-e2e: test/scripts/run-jvm-e2e.js compiles each selected test of
+# test/jvm/manifest.tsv under the JVM profile (through test/scripts/jvm-compile-corpus.sh, which
+# verifies with ecoc, or with eco-jvmc in a tree without the native backend), lowers it with eco-jvmc, runs it on the pinned JDK with the in-process HTTP test server
+# and the Java port hosts (test/jvm/hosts), and matches its directives; report in
+# build/test-jvm/report.tsv (+ .suites.tsv, .buckets.txt, .kernels.tsv).
+#   jvm-e2e          phase 1's gate G1 (961 tests)
+#   jvm-e2e-full     tier e2e: the 22 suites the native `test` binary registers (1,919 tests)
+#   jvm-e2e-stress   tier stress: stress-elm with small flags (-n 10 -m 50, seed 1)
+#   jvm-e2e-compile  compile tiers e2e and stress only, what is stale, 8 at once (resumable)
+#   jvm-e2e-forbid   tiers e2e and stress under the box census in forbid mode: a box outside the
+#                    run-time allow-list (test/jvm/box-allowlist.md) fails its test.
+#                    (phase 4 sub-plan 09; not in full)
+# Not part of full/check until green (plans/jvm-phase2-06-e2e-full.md).
+# Usage: cmake --build build --target jvm-e2e-full
+#        TEST_FILTER=AddTest cmake --build build --target jvm-e2e   (comma-separated substrings)
+# compiler/ and runtime/src/codegen/ are added after test/, so the tool targets are attached at
+# the end of the configure, and only if they exist.
+if(ECO_JVM_BACKEND AND NOT WIN32)
+    find_program(NODE_EXECUTABLE node REQUIRED)
+    set(_eco_jvm_e2e_cmd ${NODE_EXECUTABLE} ${CMAKE_SOURCE_DIR}/test/scripts/run-jvm-e2e.js
+        --build-dir ${CMAKE_BINARY_DIR} --repo-root ${CMAKE_SOURCE_DIR}
+        --java ${ECO_JAVA} --runtime-jar ${ECO_JVM_RUNTIME_JAR}
+        --jvmc ${CMAKE_BINARY_DIR}/runtime/src/codegen/jvm/eco-jvmc)
+    add_custom_target(jvm-e2e
+        COMMAND ${_eco_jvm_e2e_cmd} --gate G1
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        USES_TERMINAL
+        COMMENT "Running the JVM backend's E2E tests (test/jvm/manifest.tsv, gate G1)"
+    )
+    add_custom_target(jvm-e2e-full
+        COMMAND ${_eco_jvm_e2e_cmd} --tier e2e
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        USES_TERMINAL
+        COMMENT "Running the JVM backend's E2E tests (test/jvm/manifest.tsv, tier e2e)"
+    )
+    add_custom_target(jvm-e2e-stress
+        COMMAND ${_eco_jvm_e2e_cmd} --tier stress --stress-flags n=10,m=50,seed=1
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        USES_TERMINAL
+        COMMENT "Running the JVM backend's stress tier (stress-elm, -n 10 -m 50)"
+    )
+    add_custom_target(jvm-e2e-forbid
+        COMMAND ${_eco_jvm_e2e_cmd} --tier e2e,stress --stress-flags n=10,m=50,seed=1 --box-forbid
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        USES_TERMINAL
+        COMMENT "Running the JVM E2E and stress tiers in box forbid mode (test/jvm/box-allowlist.md)"
+    )
+    add_custom_target(jvm-e2e-compile
+        COMMAND ${_eco_jvm_e2e_cmd} --tier e2e,stress --compile-only --compile-jobs 8
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        USES_TERMINAL
+        COMMENT "Compiling the JVM E2E corpus (tiers e2e and stress; only what is stale)"
+    )
+    # The deferred call runs in the top-level directory's scope, so the target list is spelled
+    # here rather than read from a variable set in this directory (which it would not see).
+    function(_eco_jvm_e2e_deps)
+        set(_eco_jvm_e2e_targets jvm-e2e jvm-e2e-full jvm-e2e-stress jvm-e2e-compile jvm-e2e-forbid)
+        foreach(_t eco-jvmc jvm-runtime jvm-jdk guida ecoc jvm-box-census)
+            if(TARGET ${_t})
+                # jvm-box-census too: the runner enforces the `-- BOXES:` tests by default
+                # (--enforce-boxes), which needs the agent on every run, not only in forbid mode.
+                foreach(_e ${_eco_jvm_e2e_targets})
+                    if(NOT _e STREQUAL "jvm-e2e-compile" OR _t STREQUAL "guida" OR _t STREQUAL "ecoc")
+                        add_dependencies(${_e} ${_t})
+                    endif()
+                endforeach()
+            else()
+                message(STATUS "jvm-e2e: target ${_t} is not defined; jvm-e2e does not build it")
+            endif()
+        endforeach()
+    endfunction()
+    cmake_language(DEFER DIRECTORY ${CMAKE_SOURCE_DIR} CALL _eco_jvm_e2e_deps)
+
+    # The hand-written .mlir fixtures (test/codegen, test/span-codegen) on the JVM: the `run` rows of
+    # test/jvm/fixtures-manifest.tsv through test/scripts/run-jvm-fixtures.js
+    # (design_docs/jvm-backend/lowering.md §6). Not part of full/check.
+    add_custom_target(jvm-fixtures
+        COMMAND ${NODE_EXECUTABLE} ${CMAKE_SOURCE_DIR}/test/scripts/run-jvm-fixtures.js
+            --build-dir ${CMAKE_BINARY_DIR} --repo-root ${CMAKE_SOURCE_DIR}
+            --java ${ECO_JAVA} --runtime-jar ${ECO_JVM_RUNTIME_JAR}
+            --jvmc ${CMAKE_BINARY_DIR}/runtime/src/codegen/jvm/eco-jvmc
+        WORKING_DIRECTORY ${CMAKE_SOURCE_DIR}
+        USES_TERMINAL
+        COMMENT "Running the .mlir fixtures on the JVM (test/jvm/fixtures-manifest.tsv)"
+    )
+    function(_eco_jvm_fixtures_deps)
+        foreach(_t eco-jvmc jvm-runtime jvm-jdk)
+            if(TARGET ${_t})
+                add_dependencies(jvm-fixtures ${_t})
+            endif()
+        endforeach()
+    endfunction()
+    cmake_language(DEFER DIRECTORY ${CMAKE_SOURCE_DIR} CALL _eco_jvm_fixtures_deps)
+endif()
+
 # Weak-memory companions W1-W5 of the GC's TLA+ models: the genmc-check target
 # (test/genmc/CMakeLists.txt; option ECO_GENMC).
-add_subdirectory(genmc)
+if(ECO_NATIVE_BACKEND)
+    add_subdirectory(genmc)
+endif()

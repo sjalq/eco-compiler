@@ -21,7 +21,7 @@ ARMS=${2:-"A B C"}
 MUT_CPU=${MUT_CPU:-2}
 CO_CPU=${CO_CPU:-10}
 BK=build/compiler/build-kernel
-REG=~/.eco/0.2.0/packages/registry.dat
+REG=~/.eco/$(cat "$(dirname "$0")/../version.txt")/packages/registry.dat
 ENV="ECO_MONO_ENGINE=solver ECO_MONO_LSS=1"
 OUT=${OUT:-benchmarks/l3-corunner-results}
 mkdir -p "$OUT"
@@ -55,7 +55,7 @@ for A in $ARMS; do
     ( cd "$BK" && ulimit -c 0 && env $ENV \
         /usr/bin/time -v -o "/work/$OUT/$tag.time" \
         taskset -c "$MUT_CPU" "./bin/$ARM_BIN" make --optimize --kernel-package eco/compiler \
-            --local-package eco/kernel=/work/eco-kernel-cpp \
+            --local-package eco/kernel=/work/eco-kernel \
             --output="bin/$tag-out.mlir" /work/compiler/src/Terminal/Main.elm \
             > "/work/$OUT/$tag.stdout" 2> "/work/$OUT/$tag.stderr" )
     cleanup; CO_PID=""

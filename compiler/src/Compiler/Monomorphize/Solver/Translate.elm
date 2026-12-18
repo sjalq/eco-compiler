@@ -24,8 +24,7 @@ List elements, tuple slots, record fields, branches of an `if` or `case`, the
 bodies of `let` and destructuring, and tail-call arguments are connected this
 way. A call unifies the callee's freshly instantiated type with its arguments
 and with the call's type before translating the arguments, which is how a
-demand reaches a local's uses. An unsupported expression fails the build with
-an error (`Engine.notePendingFailure`); a broken invariant aborts it
+demand reaches a local's uses. A broken invariant aborts the build
 (`Engine.crashFailure`).
 
 A `let` that binds a function, or a value with functions inside it and a free
@@ -80,6 +79,8 @@ import Compiler.IR.Kernel.Facts as KernelFacts
 import Compiler.IR.Mono as Mono
 import Compiler.IR.Mono.Closure as Closure
 import Compiler.IR.Mono.Traverse as MonoTraverse
+import Compiler.IR.Source.Shader as Shader
+import Compiler.IR.Typed.FreeLocals as FreeLocals
 import Compiler.IR.Typed.Optimized as TOpt
 import Compiler.IR.Typed.TypeEnv as TypeEnv
 import Compiler.IR.Typed.TypeVars as Vars
@@ -264,6 +265,130 @@ withLoopFrame typedArgs step s0 =
                     s1.itemAux
             in
             ( a, { s1 | itemAux = { aux1 | loopParams = s0.itemAux.loopParams } } )
+
+
+{-| With LSS on, makes ⊤ the lambda sets of each parameter of the
+tail-recursive function `name` that one of its tail calls passes something
+other than the parameter itself. `funcVar` is the function's type variable, the
+one its parameter types are read back from; the parameters are its first
+arrows, in order. Runs before those types are read for the loop body.
+
+A tail call is a jump back to the top of the loop, so what it passes reaches
+the parameter's uses in the whole body, including those translated before the
+tail call is reached. The parameter types are read once, from the definition's
+demand, before the body is translated (`specializeCycleFuncDef`,
+`translateTailDefSingle`, `retranslateTailAtInstance`), so a member that only a
+tail call brings would be missing from them: a call through the parameter could
+be devirtualized to the one function the loop was entered with, and the
+functions the tail calls pass would never run
+(plans/eco-0.3.0-elm-exp-issue-fixes.md F1, where `Compiler.Type.Solve.solveGo`
+dropped its occurs checks so). ⊤ is always sound (LSS_005). A parameter that
+every tail call passes on unchanged keeps its sets, and so does a parameter
+whose type has no arrow, since poisoning it changes nothing.
+
+-}
+poisonTailCallChangedParams : Name -> List ( A.Located Name, Can.Type TypeIds.MVarId ) -> TOpt.Expr TypeIds.MVarId -> Vars.Variable -> Engine.S -> Engine.S
+poisonTailCallChangedParams name typedArgs body funcVar s0 =
+    if not s0.env.lss.enabled then
+        s0
+
+    else
+        let
+            changed =
+                tailCallChangedParams name body Set.empty
+        in
+        if Set.isEmpty changed then
+            s0
+
+        else
+            poisonChangedParamsGo changed (List.map (\( locName, _ ) -> A.toValue locName) typedArgs) funcVar s0
+
+
+{-| Walks `funcVar`'s arrows alongside the parameter names, poisoning the
+parameter of each arrow whose name is in `changed`. Stops where the arrows run
+out.
+-}
+poisonChangedParamsGo : Set.Set Name -> List Name -> Vars.Variable -> Engine.S -> Engine.S
+poisonChangedParamsGo changed names funcVar s0 =
+    case names of
+        [] ->
+            s0
+
+        paramName :: rest ->
+            case Engine.liftIO (UF.get funcVar) s0 of
+                ( desc, s1 ) ->
+                    case Store.arrowParts desc.content of
+                        Just ( pVar, resultVar ) ->
+                            poisonChangedParamsGo changed
+                                rest
+                                resultVar
+                                (if Set.member paramName changed then
+                                    Store.poisonArrowSets pVar s1
+
+                                 else
+                                    s1
+                                )
+
+                        Nothing ->
+                            s1
+
+
+{-| `poisonTailCallChangedParams` when the function has a type variable.
+-}
+poisonTailCallChangedMaybe : Name -> List ( A.Located Name, Can.Type TypeIds.MVarId ) -> TOpt.Expr TypeIds.MVarId -> Maybe Vars.Variable -> Engine.S -> Engine.S
+poisonTailCallChangedMaybe name typedArgs body maybeFuncVar s0 =
+    case maybeFuncVar of
+        Just funcVar ->
+            poisonTailCallChangedParams name typedArgs body funcVar s0
+
+        Nothing ->
+            s0
+
+
+{-| Returns `acc` with the name of every parameter that a tail call of `name`
+in `expr` passes something other than the parameter itself.
+-}
+tailCallChangedParams : Name -> TOpt.Expr TypeIds.MVarId -> Set.Set Name -> Set.Set Name
+tailCallChangedParams name expr acc =
+    let
+        acc1 =
+            case expr of
+                TOpt.TailCall callee args _ ->
+                    if callee == name then
+                        List.foldl
+                            (\( paramName, arg ) a ->
+                                if passesParamItself paramName arg then
+                                    a
+
+                                else
+                                    Set.insert paramName a
+                            )
+                            acc
+                            args
+
+                    else
+                        acc
+
+                _ ->
+                    acc
+    in
+    List.foldl (tailCallChangedParams name) acc1 (FreeLocals.children expr)
+
+
+{-| Tells whether a tail call's argument for the parameter `paramName` is that
+parameter itself, passed on unchanged.
+-}
+passesParamItself : Name -> TOpt.Expr TypeIds.MVarId -> Bool
+passesParamItself paramName arg =
+    case arg of
+        TOpt.VarLocal n _ ->
+            n == paramName
+
+        TOpt.TrackedVarLocal _ n _ ->
+            n == paramName
+
+        _ ->
+            False
 
 
 {-| Returns the element type of a canonical `List a`, looking through filled
@@ -527,8 +652,8 @@ A node's type is normally classified from its canonical type. Where that
 leaves type variables, a container or branch takes its structure from its
 translated children instead, with lambda sets joined over all of them
 (`joinBranchTypes`), because one child's set is a claim that the others can
-falsify. A `TOpt.Shader` fails the build with an `Unsupported` error, recorded like a
-watchdog trip (`Engine.notePendingFailure`) so that it is returned as an `Err`.
+falsify. A `TOpt.Shader` becomes a call of the kernel `Elm.Kernel.WebGL.shader`
+(`shaderKernelCall`).
 
 -}
 translateDispatch : TOpt.Expr TypeIds.MVarId -> Step Mono.MonoExpr
@@ -543,15 +668,20 @@ translateDispatch expr s0 =
         TOpt.Str _ v _ ->
             ( Mono.MonoLiteral (Mono.LStr v) Mono.MString, s0 )
 
-        TOpt.Int _ v meta ->
+        TOpt.Int region v wide meta ->
+            -- An integer literal at Float is its exact value, not toFloat of its wrapped Int (Can.WideInt).
             case classifyAs Mono.tkClassLit meta.tipe s0 of
                 ( monoType, s1 ) ->
                     ( case monoType of
                         Mono.MFloat ->
-                            Mono.MonoLiteral (Mono.LFloat (toFloat v)) monoType
+                            Mono.MonoLiteral (Mono.LFloat (Can.intLiteralAsFloat v wide)) monoType
 
                         _ ->
-                            Mono.MonoLiteral (Mono.LInt v) monoType
+                            if Can.intLiteralIsExact wide then
+                                Mono.MonoLiteral (Mono.LInt v) monoType
+
+                            else
+                                System.Crash.crash (Can.inexactIntLiteralMessage region)
                     , s1
                     )
 
@@ -876,12 +1006,45 @@ translateDispatch expr s0 =
         TOpt.TrackedFunction srcLam trackedParams body meta ->
             specializeLambda srcLam (List.map (\( locName, pt ) -> ( A.toValue locName, pt )) trackedParams) body meta.tipe s0
 
-        TOpt.Shader _ _ _ _ ->
-            -- The native back end does not support a GLSL shader (F9). It is a reported
-            -- error, not a crash: it is recorded like a watchdog trip, the item goes on
-            -- with a unit placeholder, and the driver returns the failure as an `Err`
-            -- once the item finishes.
-            ( Mono.MonoUnit, Engine.notePendingFailure (Unsupported "shader (M6)") s0 )
+        TOpt.Shader src attributes uniforms meta ->
+            -- A GLSL shader is a call of the kernel `Elm.Kernel.WebGL.shader` with its
+            -- unescaped source and its attribute and uniform names, in `EverySet.toList`
+            -- order (plans/eco-0.3.0-elm-explorations-08-webgl-kernel.md, W1). The
+            -- Subst engine builds the same call (`Subst.Specialize`), with
+            -- `Mono.topDeclOther` for `Mono.topSynth`, as each does for `Platform.leaf`.
+            case classifyAs Mono.tkClassMisc meta.tipe s0 of
+                ( monoType, s1 ) ->
+                    ( shaderKernelCall A.zero src attributes uniforms monoType, s1 )
+
+
+{-| The call of the kernel `Elm.Kernel.WebGL.shader` that a GLSL shader of
+type `shaderType` becomes: its source, unescaped (`Shader.unescape`), and the
+names of its attributes and of its uniforms, as two lists in `EverySet.toList`
+order. The kernel has no alias, so it is called at its reference's type, three
+parameters (MONO\_037).
+-}
+shaderKernelCall : A.Region -> Shader.Source -> EverySet.EverySet String Name -> EverySet.EverySet String Name -> Mono.MonoType -> Mono.MonoExpr
+shaderKernelCall region (Shader.Source src) attributes uniforms shaderType =
+    let
+        strings =
+            Mono.mList Mono.MString
+
+        nameList names =
+            Mono.MonoList region
+                (List.map (\name -> Mono.MonoLiteral (Mono.LStr name) Mono.MString) (EverySet.toList names))
+                strings
+
+        kernel =
+            Mono.MonoVarKernel region "Elm" "WebGL" "shader" (Mono.mFunction Mono.topSynth [ Mono.MString, strings, strings ] shaderType)
+    in
+    Mono.MonoCall region
+        kernel
+        [ Mono.MonoLiteral (Mono.LStr (Shader.unescape src)) Mono.MString
+        , nameList attributes
+        , nameList uniforms
+        ]
+        shaderType
+        Mono.defaultCallInfo
 
 
 {-| Translates one condition and branch value of an `if`, connecting the
@@ -1083,12 +1246,16 @@ specializeCycleFuncDef def demand =
                     ( monoExpr, s1 ) ->
                         ( Mono.MonoDefine monoExpr (Mono.typeOf monoExpr), s1 )
 
-        TOpt.TailDef _ _ typedArgs body defType _ ->
+        TOpt.TailDef _ tailName typedArgs body defType _ ->
             \sIn ->
                 if sIn.env.lss.enabled then
                     -- A classify or a fresh load could not see the lambda sets the demand put on the seeded variable.
                     case demandUnifyVar defType demand sIn of
-                        ( annVar, s1 ) ->
+                        ( annVar, s1a ) ->
+                            let
+                                s1 =
+                                    poisonTailCallChangedParams tailName typedArgs body annVar s1a
+                            in
                             case Store.zonkToMono annVar s1 of
                                 ( zonkedType, s1b ) ->
                                     case classifyAs Mono.tkClassLet defType s1b of
@@ -3298,7 +3465,7 @@ translated normally. The stash has one entry per argument.
 -}
 translateArgsWith : List ArgStash -> List (TOpt.Expr TypeIds.MVarId) -> Step (List Mono.MonoExpr)
 translateArgsWith stash args s0 =
-    traverseLambdasLast (\( _, arg ) -> isLambdaLiteral arg)
+    traverseByTier (\( _, arg ) -> argTier arg)
         (\( entry, arg ) ->
             case ( entry, accessedLocalName arg ) of
                 ( StashLocalMulti v, Just localName ) ->
@@ -3327,18 +3494,21 @@ translateArgsWith stash args s0 =
         s0
 
 
-{-| Translates a call's arguments, translating the lambda literals among them
-after the other arguments, and returns them in their original order
-(`traverseLambdasLast`).
+{-| Translates a call's arguments in the order `argTier` gives, lambda
+literals last, and returns them in their original order (`traverseByTier`).
 -}
 translateArgsLambdasLast : List (TOpt.Expr TypeIds.MVarId) -> Step (List Mono.MonoExpr)
 translateArgsLambdasLast args =
-    traverseLambdasLast isLambdaLiteral translate args
+    traverseByTier argTier translate args
 
 
 {-| Runs `step` over `items` and returns the results in the order of `items`,
-but, with LSS on, runs it over the items `isLambda` selects only after all the
-others.
+but, with LSS on, runs it over the items in rising order of `tier`, keeping
+the order of `items` within one tier.
+
+Call arguments are tiered by `argTier`: the arguments that only read the
+lambda sets of their type when they are translated go after the arguments
+that write into them.
 
 Translating a lambda literal reads its type back and files the demands of the
 calls in its body, so the lambda sets on its parameters must already hold
@@ -3353,27 +3523,70 @@ translated (`injectArgLambdaMember`), so lambdas lose nothing by going last.
 This is the rule `translateLocalMultiLet` follows for let-bound functions,
 whose right-hand sides are translated after the uses in the let body.
 
+A reference to a global function has the same need: translating it files the
+global's specialization at the sets its type has at that moment. In
+`List.map2 (<|) [ isA, isB ] xs` the sets of `(<|)`'s first parameter get
+`isB`'s member only when the list is translated; translated first, `(<|)`
+would be filed at a set that a sibling can still grow, and its body would call
+the one function the set held (plans/eco-0.3.0-elm-exp-issue-fixes.md F2,
+where an earlier `List.map isA` had already put `isA` in the shared set). It
+goes after the other arguments but before the lambda literals, because its
+own translation writes its signature's sets (`instantiateLss`), which a lambda
+sibling may need.
+
 -}
-traverseLambdasLast : (a -> Bool) -> (a -> Step b) -> List a -> Step (List b)
-traverseLambdasLast isLambda step items s0 =
-    if not s0.env.lss.enabled || not (List.any isLambda items) || List.all isLambda items then
+traverseByTier : (a -> Int) -> (a -> Step b) -> List a -> Step (List b)
+traverseByTier tier step items s0 =
+    if not s0.env.lss.enabled then
         Engine.traverse step items s0
 
     else
         let
-            ( lambdas, others ) =
-                List.partition (\( _, item ) -> isLambda item) (List.indexedMap Tuple.pair items)
-
-            indexedStep ( i, item ) sx =
-                case step item sx of
-                    ( result, sy ) ->
-                        ( ( i, result ), sy )
+            tiered =
+                List.indexedMap (\i item -> ( tier item, i, item )) items
         in
-        case Engine.traverse indexedStep others s0 of
-            ( otherResults, s1 ) ->
-                case Engine.traverse indexedStep lambdas s1 of
-                    ( lambdaResults, s2 ) ->
-                        ( List.map Tuple.second (List.sortBy Tuple.first (otherResults ++ lambdaResults)), s2 )
+        if List.all (\( t, _, _ ) -> t == 0) tiered then
+            Engine.traverse step items s0
+
+        else
+            let
+                indexedStep ( _, i, item ) sx =
+                    case step item sx of
+                        ( result, sy ) ->
+                            ( ( i, result ), sy )
+            in
+            case Engine.traverse indexedStep (List.sortBy (\( t, i, _ ) -> ( t, i )) tiered) s0 of
+                ( results, s1 ) ->
+                    ( List.map Tuple.second (List.sortBy Tuple.first results), s1 )
+
+
+{-| The order a call's argument is translated in, by `traverseByTier`: a
+reference to a global or recursive-group function goes after the other
+arguments (1), and a lambda literal last (2).
+-}
+argTier : TOpt.Expr TypeIds.MVarId -> Int
+argTier arg =
+    if isLambdaLiteral arg then
+        2
+
+    else
+        case arg of
+            TOpt.VarGlobal _ _ _ ->
+                if headIsArrow (TOpt.typeOf arg) then
+                    1
+
+                else
+                    0
+
+            TOpt.VarCycle _ _ _ _ ->
+                if headIsArrow (TOpt.typeOf arg) then
+                    1
+
+                else
+                    0
+
+            _ ->
+                0
 
 
 {-| Returns the source lambda id and parameter count of a let-bound
@@ -4740,7 +4953,7 @@ translateTailDefSingle name typedArgs tailBody defCanType entry monoBody letCanT
                 Nothing ->
                     ( Nothing, s4 )
     in
-    case tailDefBindingTypes maybeAnnVar typedArgs defCanType s5 of
+    case tailDefBindingTypes maybeAnnVar typedArgs defCanType (poisonTailCallChangedMaybe name typedArgs tailBody maybeAnnVar s5) of
         ( ( monoParams, defType ), s6 ) ->
             case
                 withLoopFrame typedArgs
@@ -4835,7 +5048,7 @@ retranslateTailAtInstance name ord typedArgs tailBody defCanType instType s0 =
                         ( annVar, sx1 ) ->
                             case Store.monoTypeToVarS instType sx1 of
                                 ( demandVar, sx2 ) ->
-                                    case tailDefBindingTypes (Just annVar) typedArgs defCanType (unifyStepBestEffort annVar demandVar sx2) of
+                                    case tailDefBindingTypes (Just annVar) typedArgs defCanType (poisonTailCallChangedParams name typedArgs tailBody annVar (unifyStepBestEffort annVar demandVar sx2)) of
                                         ( ( monoParams, defType ), sx3 ) ->
                                             case
                                                 withLoopFrame typedArgs

@@ -5,7 +5,7 @@ values, inline (plans/eco-span-06-eta-expand.md, extension E1), instead of a
 call to the `Utils` kernel, which walks both values by their run-time tags.
 
 The two values are compared to an i64 whose sign is their order, part by part
-as elm-kernel-cpp's `Utils.cpp` compares them: Ints as signed numbers, Floats in
+as elm-kernel's `Utils.cpp` compares them: Ints as signed numbers, Floats in
 Float's total order (CGEN_086: NaN equals NaN and is above every number, -0
 equals +0), Chars by code point, Strings by `eco.string.cmp3` (whose sign is
 not clamped to -1, 0 or 1), tuples field by field, and lists element by element,
@@ -21,6 +21,7 @@ A field or element is read at the ABI type of its static type
 -}
 
 import Compiler.GenerateMlir.Context as Ctx
+import Compiler.GenerateMlir.Ops as Ops
 import Compiler.GenerateMlir.SpanEmit as E exposing (Emit)
 import Compiler.GenerateMlir.Types as Types
 import Compiler.IR.Mono as Mono
@@ -83,7 +84,7 @@ sign ty a b e =
                 parts =
                     List.map Hash.value (Mono.tupleToList shape)
             in
-            fieldsSign (List.length parts) 0 parts a b e
+            fieldsSign (List.map Types.slotKindOf parts) 0 parts a b e
 
         Mono.MList elt ->
             listSign (Hash.value elt) a b e
@@ -148,12 +149,12 @@ floatSign a b e0 =
     difference gt lt e10
 
 
-{-| The sign of two tuples of `arity` fields from field `index` on, whose types
-are `parts`: the first non-zero sign of a field, each compared only when the
-ones before it were equal.
+{-| The sign of two tuples whose slot kinds are `kinds` (one per field), from
+field `index` on, whose types are `parts`: the first non-zero sign of a field,
+each compared only when the ones before it were equal.
 -}
-fieldsSign : Int -> Int -> List Mono.MonoType -> String -> String -> Emit -> ( String, Emit )
-fieldsSign arity index parts a b e0 =
+fieldsSign : List Int -> Int -> List Mono.MonoType -> String -> String -> Emit -> ( String, Emit )
+fieldsSign kinds index parts a b e0 =
     case parts of
         [] ->
             E.constI64 0 e0
@@ -161,10 +162,10 @@ fieldsSign arity index parts a b e0 =
         part :: rest ->
             let
                 ( fa, e1 ) =
-                    project arity index part a e0
+                    project kinds index part a e0
 
                 ( fb, e2 ) =
-                    project arity index part b e1
+                    project kinds index part b e1
 
                 ( s, e3 ) =
                     sign part fa fb e2
@@ -183,17 +184,18 @@ fieldsSign arity index parts a b e0 =
                 E.ifThenElse differs
                     I64
                     (\e -> ( s, e ))
-                    (fieldsSign arity (index + 1) rest a b)
+                    (fieldsSign kinds (index + 1) rest a b)
                     e5
 
 
-{-| Field `index` of the heap tuple `t` of `arity` fields, at the ABI type of
-its type `part`.
+{-| Field `index` of the heap tuple `t` whose slot kinds are `kinds` (two or
+three), at the ABI type of its type `part`; `kinds` is the projection's
+`layout` when the `projectionLayouts` switch is on (JVM\_CGEN\_009).
 -}
-project : Int -> Int -> Mono.MonoType -> String -> Emit -> ( String, Emit )
-project arity index part t =
+project : List Int -> Int -> Mono.MonoType -> String -> Emit -> ( String, Emit )
+project kinds index part t e =
     E.op1
-        (if arity == 2 then
+        (if List.length kinds == 2 then
             "eco.project.tuple2"
 
          else
@@ -201,7 +203,8 @@ project arity index part t =
         )
         [ ( t, Types.ecoValue ) ]
         (Types.monoTypeToAbi part)
-        [ ( "field", IntAttr Nothing index ) ]
+        (( "field", IntAttr Nothing index ) :: Ops.layoutAttrs e.ctx kinds)
+        e
 
 
 {-| The sign of two lists of `elt`: a loop over both while the sign so far is 0

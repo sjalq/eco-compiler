@@ -8,7 +8,7 @@ This is **Eco**, an Elm compiler optimizing and runtime system. It consists of:
 
 1. **Compiler** (`compiler/`): An Elm compiler written in Elm that generates MLIR
 2. **Runtime** (`runtime/`): A C++20 code generation backend that lowers the MLIR via LLVM, and a runtime with garbage collection.
-3. **Elm Kernel C++** (`elm-kernel-cpp/`): C++ implementations of Elm's kernel functions
+3. **Elm Kernel C++** (`elm-kernel/`): C++ implementations of Elm's kernel functions
 
 ## Invariants
 
@@ -69,8 +69,13 @@ cmake --preset build
 # Configure build (Debug: full assertions + stats + kernel tracing)
 cmake --preset dev
 
-# Configure build (Release: static musl, shippable binary)
+# Configure build (Release: static musl, shippable binary; no JVM backend)
 cmake --preset release
+
+# One backend only: JVM (build-jvm, ECO_NATIVE_BACKEND=OFF) or native
+# (build-native, ECO_JVM_BACKEND=OFF)
+cmake --preset jvm
+cmake --preset native
 ```
 
 Run `cmake --list-presets` for the full set (also `mac-build`,
@@ -85,6 +90,16 @@ cmake --build build
 cmake --build build --target test
 cmake --build build --target eco
 ```
+
+### Build modes of `eco make` (native and MLIR output)
+
+Without `--optimize`, a native or MLIR build is in dev mode (`Config.devDefaults`, fastest compile,
+cache in `eco-stuff/<ver>[/<builddir>]/dev`); with it, optimized mode (`Config.default`), which
+refuses `Debug.*` unless `--debug` is also given. **Every development, test, bootstrap and benchmark
+build uses optimized mode**: `--optimize`, plus `--debug` when the program uses `Debug.*` (the E2E
+test programs do; the compiler does not). Then changes to dev mode's defaults never change what
+those builds compile, test or measure. Dev mode is for users' edit-compile loops and has its own
+test coverage. See `plans/dev-and-optimized-modes.md`.
 
 ### Running Tests
 
@@ -128,4 +143,13 @@ cmake --build build --target check
 # To filter and just run a subset of the tests
 TEST_FILTER=elm cmake --build build --target full
 TEST_FILTER=codegen cmake --build build --target full
+```
+
+The JVM backend has its own gates (`docs/jvm-backend.md`, `docs/build-targets.md`):
+
+```bash
+cmake --build build --target eco-jvm        # guida + eco-jvmc + the runtime jar
+cmake --build build --target check-jvm      # fast JVM tests
+cmake --build build --target full-jvm       # rebuild Stage 1, check-jvm, JVM E2E + stress, .jar output tests
+cmake --build build --target bootstrap-jvm  # the compiler's self-build on the JVM
 ```

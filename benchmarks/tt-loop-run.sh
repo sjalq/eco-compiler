@@ -6,7 +6,7 @@ set -u
 CAND=${1:?candidate id}; BASE=${2:-TH0}
 cd /work/build/compiler/build-kernel
 ENV="ECO_MONO_ENGINE=solver ECO_MONO_LSS=1"
-REG=~/.eco/0.2.0/packages/registry.dat
+REG=~/.eco/$(cat "$(dirname "$0")/../version.txt")/packages/registry.dat
 OUT=/work/local-dev/typetable-hash-loop/$CAND
 mkdir -p "$OUT/runs"
 ulimit -c 0
@@ -16,7 +16,7 @@ for R in 1 2 3; do
     touch "$REG"
     env $ENV /usr/bin/time -v -o "$OUT/runs/$ARM-r$R.time" \
       "./bin/eco-opt$ARM" make --stats --optimize --kernel-package eco/compiler \
-        --local-package eco/kernel=/work/eco-kernel-cpp \
+        --local-package eco/kernel=/work/eco-kernel \
         --output="bin/tt-$ARM-r$R-out.mlir" /work/compiler/src/Terminal/Main.elm \
         > "$OUT/runs/$ARM-r$R.stdout" 2> "$OUT/runs/$ARM-r$R.stderr"
     echo "$ARM r$R rc=$? $(grep 'Elapsed' "$OUT/runs/$ARM-r$R.time")"

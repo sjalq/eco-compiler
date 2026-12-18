@@ -41,8 +41,8 @@
 #include "mlir/Transforms/GreedyPatternRewriteDriver.h"
 #include "llvm/ADT/DenseMap.h"
 
-#include "../EcoDialect.h"
-#include "../EcoOps.h"
+#include "../dialect/EcoDialect.h"
+#include "../dialect/EcoOps.h"
 #include "../Passes.h"
 #include "EcoSymbolGraph.h"
 

@@ -16,11 +16,13 @@ chomper chain, and the two lists are kept in step by hand. The exception is
 `Builder.Eco.Config.subset`.
 
 The available commands are `init`, `make`, `install`, `uninstall`, `bump` and
-`diff`. Two further slots in the command list are `Terminal.Terminal.disabled`,
-so they are neither listed nor runnable.
+`diff`. `test` is listed with them but is not run here: `main` hands a command
+line that starts with `test` over to `eco-test` before `Terminal.Terminal.app`
+sees it (`Terminal.Test`). One further slot in the command list is
+`Terminal.Terminal.disabled`, so it is neither listed nor runnable.
 
-Some help text is worded as for the Elm compiler: the `diff` example runs
-`elm diff`, and the closing message points to the Elm Slack.
+Some help text is worded as for the Elm compiler: the closing message points
+to the Elm Slack.
 
 
 # Program Entry
@@ -43,32 +45,34 @@ import Terminal.Terminal as Terminal
 import Terminal.Terminal.Chomp as Chomp
 import Terminal.Terminal.Helpers as Terminal
 import Terminal.Terminal.Internal as Terminal
+import Terminal.Test as Test
 import Terminal.Uninstall as Uninstall
 
 
-{-| The program: runs the command line given to `eco` and then exits the
-process with success.
+{-| The program: hands `eco test …` over to `eco-test` (`Terminal.Test.forward`),
+and otherwise runs the command line given to `eco` and then exits the process
+with success.
 
-The explicit exit is what ends the process; `System.IO.run` does not stop by
-itself when the task finishes.
+The explicit exit is what ends the process; `System.IO.runOrHandOver` does not
+stop by itself when the task finishes.
 
 -}
 main : IO.Program
 main =
-    IO.run
+    IO.runOrHandOver Test.forward
         (app
             |> Task.andThen (\() -> Exit.exitSuccess)
         )
 
 
 {-| The command-line application: the greeting, the closing message, and the
-registered commands, with two disabled slots.
+registered commands, with one disabled slot.
 -}
 app : Task Never ()
 app =
     Terminal.app intro
         outro
-        [ Terminal.disabled
+        [ Terminal.enabled test
         , Terminal.enabled init
         , Terminal.enabled make
         , Terminal.enabled install
@@ -174,6 +178,50 @@ init =
 
 
 
+-- ====== TEST ======
+
+
+{-| The `test` command, as `eco --help` lists it. Its `run` is reached only
+when `main`'s dispatch did not hand the command line over, which it always does
+for a first argument `test`; it then says so and exits with failure.
+-}
+test : Terminal.Command
+test =
+    let
+        summary : String
+        summary =
+            "Run the tests of an Elm project with eco-test, which takes elm-test-rs's options. See `eco test --help`."
+
+        details : String
+        details =
+            "The `test` command runs eco-test, installed next to eco, with the arguments that follow it:"
+
+        example : D.Doc
+        example =
+            stack
+                [ D.green (D.fromChars "eco test") |> D.indent 4
+                , reflow "This builds and runs every test exposed by the modules in tests/."
+                , D.green (D.fromChars "eco test --help") |> D.indent 4
+                , reflow "This shows eco-test's own options."
+                ]
+    in
+    Terminal.Command
+        { name = "test"
+        , summary = Terminal.Common summary
+        , details = details
+        , example = example
+        , args = Terminal.zeroOrMore Terminal.elmFile
+        , flags = Terminal.noFlags
+        , run =
+            \_ ->
+                Ok
+                    (IO.writeLn IO.stderr "eco test: the command line was not handed over to eco-test."
+                        |> Task.andThen (\() -> Exit.exitFailure)
+                    )
+        }
+
+
+
 -- ====== MAKE ======
 
 
@@ -191,7 +239,7 @@ make =
     let
         details : String
         details =
-            "The `make` command compiles Elm code into JS or HTML:"
+            "The `make` command compiles Elm code into JS, HTML, MLIR or a native executable:"
 
         example : D.Doc
         example =
@@ -200,6 +248,13 @@ make =
                 , D.green (D.fromChars "eco make src/Main.elm") |> D.indent 4
                 , reflow
                     "This tries to compile an Elm file named src/Main.elm, generating an index.html file if possible."
+                , D.green (D.fromChars "eco make src/Main.elm --output=app") |> D.indent 4
+                , reflow
+                    ("This builds a native executable in dev mode, which compiles fastest. Add --optimize for "
+                        ++ "optimized mode, which builds the fastest program and refuses uses of `Debug`; "
+                        ++ "add --debug next to --optimize to allow them. Settings given in eco-config.json, "
+                        ++ "ECO_* variables or flags override the defaults of either mode."
+                    )
                 ]
 
         makeFlags : Terminal.Flags
@@ -207,14 +262,17 @@ make =
             Terminal.flags
                 |> Terminal.more
                     (Terminal.onOff "debug"
-                        ("Turn on the time-travelling debugger. It allows you to rewind and replay events. "
-                            ++ "The events can be imported/exported into a file, which makes for very precise bug reports!"
+                        ("JavaScript: turn on the time-travelling debugger. It allows you to rewind and replay events. "
+                            ++ "The events can be imported/exported into a file, which makes for very precise bug reports! "
+                            ++ "Native and MLIR output: with --optimize, allow uses of `Debug` in an optimized build."
                         )
                     )
                 |> Terminal.more
                     (Terminal.onOff "optimize"
                         ("Turn on optimizations to make code smaller and faster. For example, the compiler renames "
-                            ++ "record fields to be as short as possible and unboxes values to reduce allocation."
+                            ++ "record fields to be as short as possible and unboxes values to reduce allocation. "
+                            ++ "Native and MLIR output: build in optimized mode instead of dev mode, and refuse uses of `Debug` "
+                            ++ "unless --debug is also given."
                         )
                     )
                 |> Terminal.more (Terminal.onOff "sourcemaps" "Add source maps to resulting JavaScript code.")
@@ -241,6 +299,13 @@ make =
                         )
                     )
                 |> Terminal.more
+                    (Terminal.flag "exposed-types"
+                        Make.exposedTypesFile
+                        ("Write a JSON file listing the exposed values of the named modules, with their types. "
+                            ++ "Used by eco-test to find the tests; the build's output is written as usual."
+                        )
+                    )
+                |> Terminal.more
                     (Terminal.onOff "Xpackage-errors"
                         "Show full compilation errors when a package dependency fails to compile (experimental)."
                     )
@@ -248,7 +313,8 @@ make =
                     (Terminal.flag "builddir"
                         Make.buildDir
                         ("Specify a subdirectory under eco-stuff/<version>/ for build artifacts. "
-                            ++ "Enables parallel builds with different builddirs to avoid cache conflicts."
+                            ++ "Enables parallel builds with different builddirs to avoid cache conflicts. "
+                            ++ "Dev-mode native builds keep theirs in its dev/ folder, so the name dev is reserved."
                         )
                     )
                 |> Terminal.more
@@ -259,7 +325,7 @@ make =
                 |> Terminal.more
                     (Terminal.flag "local-package"
                         Make.localPackage
-                        "Resolve a package dependency from a local filesystem path (e.g. eco/kernel=../eco-kernel-cpp). May be given more than once."
+                        "Resolve a package dependency from a local filesystem path (e.g. eco/kernel=../eco-kernel). May be given more than once."
                     )
                 |> Terminal.more
                     (Terminal.onOff "text-mlir"
@@ -297,13 +363,14 @@ make =
                     (Chomp.expandShortFlags Make.shortFlags chunks)
                     [ Chomp.chompMultiple (Chomp.pure identity) Terminal.elmFile Terminal.parseElmFile
                     ]
-                    (Chomp.pure (\debug_ optimize_ withSourceMaps_ output_ report_ docs_ showPackageErrors_ buildDir_ kernelPackage_ localPackage_ textMlir_ refreshRegistry_ configPath_ stats_ noCache_ settings_ -> Make.Flags { debug = debug_, optimize = optimize_, withSourceMaps = withSourceMaps_, output = output_, report = report_, docs = docs_, showPackageErrors = showPackageErrors_, buildDir = buildDir_, kernelPackage = kernelPackage_, localPackage = localPackage_, textMlir = textMlir_, refreshRegistry = refreshRegistry_, configPath = configPath_, stats = stats_, noCache = noCache_, settings = settings_ })
+                    (Chomp.pure (\debug_ optimize_ withSourceMaps_ output_ report_ docs_ exposedTypes_ showPackageErrors_ buildDir_ kernelPackage_ localPackage_ textMlir_ refreshRegistry_ configPath_ stats_ noCache_ settings_ -> Make.Flags { debug = debug_, optimize = optimize_, withSourceMaps = withSourceMaps_, output = output_, report = report_, docs = docs_, exposedTypes = exposedTypes_, showPackageErrors = showPackageErrors_, buildDir = buildDir_, kernelPackage = kernelPackage_, localPackage = localPackage_, textMlir = textMlir_, refreshRegistry = refreshRegistry_, configPath = configPath_, stats = stats_, noCache = noCache_, settings = settings_ })
                         |> Chomp.apply (Chomp.chompOnOffFlag "debug")
                         |> Chomp.apply (Chomp.chompOnOffFlag "optimize")
                         |> Chomp.apply (Chomp.chompOnOffFlag "sourcemaps")
                         |> Chomp.apply (Chomp.chompNormalFlag "output" Make.output Make.parseOutput)
                         |> Chomp.apply (Chomp.chompNormalFlag "report" Make.reportType Make.parseReportType)
                         |> Chomp.apply (Chomp.chompNormalFlag "docs" Make.docsFile Make.parseDocsFile)
+                        |> Chomp.apply (Chomp.chompNormalFlag "exposed-types" Make.exposedTypesFile Make.parseExposedTypesFile)
                         |> Chomp.apply (Chomp.chompOnOffFlag "Xpackage-errors")
                         |> Chomp.apply (Chomp.chompNormalFlag "builddir" Make.buildDir Make.parseBuildDir)
                         |> Chomp.apply (Chomp.chompNormalFlag "kernel-package" Make.kernelPackage Make.parseKernelPackage)
@@ -550,7 +617,7 @@ diff =
             stack
                 [ reflow
                     "For example, to see what changed in the HTML package between versions 1.0.0 and 2.0.0, you can say:"
-                , D.fromChars "elm diff elm/html 1.0.0 2.0.0" |> D.green |> D.indent 4
+                , D.fromChars "eco diff elm/html 1.0.0 2.0.0" |> D.green |> D.indent 4
                 , reflow
                     "Sometimes a MAJOR change is not actually very big, so this can help you plan your upgrade timelines."
                 ]

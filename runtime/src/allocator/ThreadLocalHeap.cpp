@@ -138,6 +138,11 @@ void initHeaderForTagSlow(Header* hdr, Tag tag, size_t size) {
             // A fixed-size object (sizeof(ElmHashed)); header.size and header.unboxed stay 0 (HEAP_089).
             h.size = 0;
             break;
+        case Tag_Tensor:
+            // HEAP_099: the 8-byte words after the 16-byte fixed part (size is a multiple of 8), so the
+            // header is final from allocation on; allocTensorBlank writes the rest.
+            h.size = static_cast<u32>((size - sizeof(ElmTensor)) / 8);
+            break;
         case Tag_Custom:
         case Tag_Record: {
             // The byte size covers W = n + K words; split it into the field count n and the extension words K,
@@ -1467,8 +1472,10 @@ const std::unordered_set<HPointer*>& ThreadLocalHeap::collectRoots() {
 
 ThreadLocalHeap::StackWalkCounts ThreadLocalHeap::collectStackRootsFromStackMap() {
     StackWalkCounts counts;
-    StackMap& sm = globalStackMap();
-    if (!sm.hasRecords()) {
+    // The one check per walk that the stack map is indexed (it is indexed on the first walk); the
+    // frames below query the lookup without repeating it (HEAP_098).
+    const StackMapLookup sm = globalStackMap().lookup();
+    if (sm.empty()) {
 #if ECO_GC_DEBUG
         static bool warned = false;
         if (!warned) {
@@ -1500,13 +1507,14 @@ ThreadLocalHeap::StackWalkCounts ThreadLocalHeap::collectStackRootsFromStackMap(
     do {
         ++counts.frames_walked;
         uintptr_t ip = cur.ip();
-        const StackMapRecord* rec = sm.findRecord(ip + kIpToReturnAddressBias);
+        const StackMapRecordRef rec = sm.find(ip + kIpToReturnAddressBias);
         if (!rec) {
             continue;
         }
         ++counts.frames_matched;
 
-        for (const StackMapLocation& loc : rec->locations) {
+        // Each location is read from the section where it lies (HEAP_098).
+        for (const StackMapLocation loc : rec.locations()) {
             if (loc.kind != StackMapLocation::Indirect) {
                 continue;
             }

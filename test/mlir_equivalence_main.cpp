@@ -138,6 +138,7 @@ const std::vector<std::string>& test_package_dirs() {
         BUILD_DIR "/test/eco-elm-core",
         BUILD_DIR "/test/eco-elm-json",
         BUILD_DIR "/test/eco-elm-regex",
+        BUILD_DIR "/test/elm-explorations",
         BUILD_DIR "/test/eco-kernel",
         BUILD_DIR "/test/stress-elm",
     };
@@ -180,7 +181,7 @@ std::vector<TestCase> discover_tests() {
 const char* ECO_BOOT_JS     = BUILD_DIR  "/compiler/build-kernel/bin/eco-boot.js";
 const char* ECO_BOOT_RUNNER = BUILD_DIR  "/compiler/build-kernel/bin/eco-boot-runner.js";
 const char* ECO_COMPILER    = BUILD_DIR  "/compiler/build-kernel/bin/eco-compiler";
-const char* ECO_KERNEL_DIR  = REPO_ROOT "/eco-kernel-cpp";
+const char* ECO_KERNEL_DIR  = REPO_ROOT "/eco-kernel";
 
 bool preflight() {
     bool ok = true;
@@ -216,7 +217,10 @@ ProcResult run_stage(Side side,
     std::vector<std::string> argv;
     auto push_common = [&](std::vector<std::string>& a) {
         a.emplace_back("make");
+        // Optimized mode, with Debug allowed: the test programs print through Debug.log
+        // (plans/dev-and-optimized-modes.md).
         a.emplace_back("--optimize");
+        a.emplace_back("--debug");
         a.emplace_back(std::string("--builddir=") + builddir);
         a.emplace_back("--kernel-package");
         a.emplace_back("eco/compiler");

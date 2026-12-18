@@ -951,3 +951,34 @@ modelled protocol or memory order of the collector is added, removed or reordere
 needed.** (plans/native-port-values.md step 9 had planned the entries in a reservation of their own with an
 entry mark bitmap set in `greyHPointer`, which would have changed this model; the LOS-cell layout was chosen so
 that it does not.)
+
+## 2026-12-11: the stack map index is built once, lazily (plans/lazy-stackmap-index.md) — new census pin StackMap.cpp `25208234e641`
+
+Change: `StackMap` (runtime/src/allocator/StackMap.cpp) no longer decodes the `__LLVM_StackMaps` section at
+startup. A parse only records where the section is; the first `StackMap::lookup` builds an index from return
+address to record, under a `std::once_flag`, then stores an atomic `ready` flag with release, which every later
+lookup reads with acquire. The census lines are that flag, its two memory orders and `<mutex>`. The index is not
+collector state: it is built from the read-only section inside the mutator's own pause (the first
+`collectStackRootsFromStackMap`, before any root is read), is never written again until the next parse (which must
+not race with any lookup, HEAP_098), and no marker, sweeper, helper or gang reads it. The walk reads the same
+stack slots, in the same t0 pause, as before (`root[r]`, `RootSlots`). No atomic step, lock, shared location of a
+modelled protocol or memory order of the collector is added, removed or reordered. **Verdict: no model change
+needed.**
+
+## 2026-12-14: the type graph accessors become inline (plans/native-perf-gaps-from-jvm-study.md P9.2) — census TypeGraph.cpp `014bd8331f1a`; new census pin TypeGraph.hpp `bfd6a8f4d353`
+
+Change: `tg::graph()`, `string`, `ctorAt`, `ctorName`, `fieldType`, `ctorFieldType`, `meta`, `builtinOf` (its
+metadata path), `isOpaque` and `isFunctionBearing` move from TypeGraph.cpp into TypeGraph.hpp as inline functions,
+so a kernel walking typed values (Json.Auto, Dynamic) calls none of them. `g_graph` moves from TypeGraph.cpp's
+anonymous namespace to `tg::detail` (declared `extern` in the header) so the inline `graph()` can read it. The
+census lines that left TypeGraph.cpp are those functions' `g_graph.load(std::memory_order_acquire)`; the header's
+are the one acquire load in `graph()`, which the others now call. The same atomic, the same acquire loads at the
+same points of the same readers; `setGraph`'s release store and `g_graphGeneration` are unchanged. The graph is
+still static program data that no collector reads. **Verdict: no model change needed.**
+
+## 2026-12-16: kernel folders renamed (plans/jvm-source-layout-and-build.md step 1) — grep F.externalRoots `aa2c1da831f4`
+
+Change: `elm-kernel-cpp/`, `eco-kernel-cpp/` and `system-kernel-cpp/` are now `elm-kernel/`, `eco-kernel/` and
+`system-kernel/`. The census lines of F.externalRoots are the same source lines in the same files; only the path prefix of
+each line, and the folder names in footprint-greps.txt, changed. No source line, atomic step, lock, shared location
+of a modelled protocol or memory order changes. **Verdict: no model change needed.**

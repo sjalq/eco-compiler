@@ -61,7 +61,7 @@
 #include "llvm/TargetParser/SubtargetFeature.h"
 
 #include "EcoBackend.h"
-#include "EcoDialect.h"
+#include "dialect/EcoDialect.h"
 #include "EcoPipeline.h"
 #include "EcoSplit.h"
 #include "LoweringStats.h"
@@ -672,6 +672,15 @@ static int linkExecutableDarwin(const std::vector<std::string> &objectFiles,
     for (const auto &lib : eco::config::ecoExperimentalLibs()) {
         args.push_back(push(resolveFile(lib)));
     }
+    // elm-explorations kernels (ElmExplorations_*) after the experimental archives; they call
+    // ElmKernel_* archives listed earlier, which this linker rescans.
+    for (const auto &lib : eco::config::elmExplorationsLibs()) {
+        args.push_back(push(resolveFile(lib)));
+    }
+    // eco/test's kernels (EcoTest_*, the eco-test worker) last; they call the eco/system archives above.
+    for (const auto &lib : eco::config::ecoTestLibs()) {
+        args.push_back(push(resolveFile(lib)));
+    }
 
     // libzip + OpenSSL (libssl, libcrypto) — not in the macOS SDK. libzip
     // is vendored statically via FetchContent. OpenSSL is brew's openssl@3
@@ -806,6 +815,15 @@ static int linkExecutableWindows(const std::vector<std::string>& objectFiles,
         args.push_back(push(resolveFile(lib)));
     }
     for (const auto &lib : eco::config::ecoExperimentalLibs()) {
+        args.push_back(push(resolveFile(lib)));
+    }
+    // elm-explorations kernels (ElmExplorations_*) after the experimental archives; they call
+    // ElmKernel_* archives listed earlier, which this linker rescans.
+    for (const auto &lib : eco::config::elmExplorationsLibs()) {
+        args.push_back(push(resolveFile(lib)));
+    }
+    // eco/test's kernels (EcoTest_*, the eco-test worker) last; they call the eco/system archives above.
+    for (const auto &lib : eco::config::ecoTestLibs()) {
         args.push_back(push(resolveFile(lib)));
     }
 
@@ -1047,14 +1065,17 @@ int linkExecutable(const std::vector<std::string> &objectFiles,
         // relocations applied in memory (eco_embed.cpp parses the loaded
         // section with loadBase=0), so DT_TEXTREL is the correct
         // behavior.
-        if (profile == LinkProfile::GlibcBundleShared) {
-            args.push_back("-z");
-            args.push_back("notext");
-        }
+        args.push_back("-z");
+        args.push_back("notext");
     } else if (profile == LinkProfile::MuslStaticExe) {
         args.push_back("-static");
     } else {
         args.push_back("-pie");
+        // Stackmaps hold absolute function addresses. Permit the same loader
+        // relocations BFD emitted with DT_TEXTREL, rather than discarding the
+        // allocated section or changing its representation for a faster link.
+        args.push_back("-z");
+        args.push_back("notext");
         args.push_back("-dynamic-linker");
         args.push_back(eco::config::dynamicLinker);
     }
@@ -1121,8 +1142,9 @@ int linkExecutable(const std::vector<std::string> &objectFiles,
         glibcTree ? eco::config::glibcRuntimeLib : eco::config::runtimeLib;
     const auto elmKernelFiles = glibcTree ? eco::config::glibcElmKernelLibs()
                                           : eco::config::elmKernelLibs();
-    // eco/kernel, eco/system and eco/experimental archives are linked alike, so they
-    // share one list here.
+    // eco/kernel, eco/system, eco/experimental and elm-explorations archives are linked alike, so
+    // they share one list here (inside --start-group ... --end-group with the Elm kernel archives,
+    // whose symbols the elm-explorations kernels call).
     auto ecoKernelFiles = glibcTree ? eco::config::glibcEcoKernelLibs()
                                     : eco::config::ecoKernelLibs();
     for (const auto &lib : glibcTree ? eco::config::glibcEcoSystemLibs()
@@ -1130,6 +1152,12 @@ int linkExecutable(const std::vector<std::string> &objectFiles,
         ecoKernelFiles.push_back(lib);
     for (const auto &lib : glibcTree ? eco::config::glibcEcoExperimentalLibs()
                                      : eco::config::ecoExperimentalLibs())
+        ecoKernelFiles.push_back(lib);
+    for (const auto &lib : glibcTree ? eco::config::glibcElmExplorationsLibs()
+                                     : eco::config::elmExplorationsLibs())
+        ecoKernelFiles.push_back(lib);
+    for (const auto &lib : glibcTree ? eco::config::glibcEcoTestLibs()
+                                     : eco::config::ecoTestLibs())
         ecoKernelFiles.push_back(lib);
 
     // Stable runtime placement (plans/lss-capture-qualified-members.md §9.6).

@@ -1,5 +1,5 @@
 module Builder.Eco.Config exposing
-    ( load, Source
+    ( load, loadForJar, Source
     , Setting, CliFlag, subset, diagnostics, retired
     )
 
@@ -9,8 +9,10 @@ them into one `EcoConfig`. `Compiler.Config` owns that type: what each setting
 means, its default, and which settings put a token in the `Config.hash` cache
 key.
 
-The settings come from three places, applied in this order, each overriding
-what the one before gave. The first is a JSON file, `eco-config.json` in the
+The settings start from the build mode's defaults, `Config.default` for an
+optimized build and `Config.devDefaults` for a dev build (see `Terminal.Make`),
+and then come from three places, applied in this order, each overriding only
+the settings it names. The first is a JSON file, `eco-config.json` in the
 project root or a file named with `--config`, which can set every setting.
 Values read from the file go through `Config.clamp`, which brings out-of-range
 values back within bounds, and a warning is printed for each value it changed.
@@ -26,7 +28,7 @@ warning naming what replaced it. Words are matched after trimming whitespace and
 ignoring case, and numbers after trimming. A switch is on for `1`, `true`, `yes`
 or `on`, and off for `0`, `false`, `no` or `off`.
 
-@docs load, Source
+@docs load, loadForJar, Source
 @docs Setting, CliFlag, subset, diagnostics, retired
 
 -}
@@ -41,12 +43,15 @@ import Utils.Main as Utils
 import Utils.Task.Extra as Task
 
 
-{-| Returns the configuration for a project rooted at `root`: the settings read from
-a configuration file, with the environment's settings applied on top, and the
-command line's on top of those.
+{-| Returns the configuration for a project rooted at `root`, built in four
+layers, each overriding only the settings it names: `modeDefaults`, the build
+mode's defaults (`Config.default` for optimized mode, `Config.devDefaults` for
+dev mode); the settings read from a configuration file; the environment's
+settings; and the command line's.
 
 The file is `source.configPath` when given, and `root/eco-config.json`
-otherwise. If the default file does not exist, the built-in `Config.default` is
+otherwise. A key the file leaves out keeps `modeDefaults`' value
+(`Config.decoderWith`). If the default file does not exist, `modeDefaults` is
 used without comment, but a missing explicit file fails with
 `Exit.MakeConfigNotFound`. A file that cannot be read fails with
 `Exit.MakeFileIO`, and one that cannot be decoded with `Exit.MakeBadConfig`. A
@@ -54,19 +59,118 @@ decoded file has its out-of-range values clamped, with a warning on stderr for
 each. The environment's warnings are those the module docstring describes.
 
 -}
-load : Source -> FilePath -> Task Exit.Make EcoConfig
-load source root =
-    loadBase source.configPath root
-        |> Task.andThen applyEnvOverrides
-        |> Task.map (\cfg -> List.foldl (\set c -> set c) cfg source.commandLine)
+load : EcoConfig -> Source -> FilePath -> Task Exit.Make EcoConfig
+load modeDefaults source root =
+    loadWithFile modeDefaults source root
+        |> Task.map Tuple.first
 
 
-{-| Returns the configuration read from the file `load` describes, or
-`Config.default` when the default file does not exist, before any environment
-override.
+{-| Returns the configuration of a `.jar` build (E11): `load`'s, with every
+`Config.jvmProfile` setting forced to its value afterwards, so that nothing
+the user sets can switch one back and `Config.hash` sees the forced values.
+
+A forced setting that the configuration file sets explicitly to the other
+value is overridden with a warning on stderr, not an error, so a file tuned for
+native output still builds a jar. The environment and the command line set
+none of the profile's settings.
+
 -}
-loadBase : Maybe FilePath -> FilePath -> Task Exit.Make EcoConfig
-loadBase maybeExplicit root =
+loadForJar : EcoConfig -> Source -> FilePath -> Task Exit.Make EcoConfig
+loadForJar modeDefaults source root =
+    loadWithFile modeDefaults source root
+        |> Task.andThen
+            (\( cfg, maybeFile ) ->
+                (case maybeFile of
+                    Just ( path, contents ) ->
+                        List.foldl
+                            (\setting acc ->
+                                case D.fromByteString (keyProbe setting.key) contents of
+                                    Ok (Just userValue) ->
+                                        if userValue /= setting.value then
+                                            acc
+                                                |> Task.andThen
+                                                    (\_ ->
+                                                        warn
+                                                            ("eco: ignoring "
+                                                                ++ setting.key
+                                                                ++ "="
+                                                                ++ boolText userValue
+                                                                ++ " from "
+                                                                ++ path
+                                                                ++ " for .jar output (the JVM backend needs "
+                                                                ++ boolText setting.value
+                                                                ++ ")."
+                                                            )
+                                                    )
+
+                                        else
+                                            acc
+
+                                    _ ->
+                                        acc
+                            )
+                            (Task.succeed ())
+                            Config.jvmProfile
+
+                    Nothing ->
+                        Task.succeed ()
+                )
+                    |> Task.map (\_ -> Config.forJvm cfg)
+            )
+
+
+{-| `load`'s configuration, with the path and contents of the configuration
+file it read, if any.
+-}
+loadWithFile : EcoConfig -> Source -> FilePath -> Task Exit.Make ( EcoConfig, Maybe ( FilePath, String ) )
+loadWithFile modeDefaults source root =
+    loadBase modeDefaults source.configPath root
+        |> Task.andThen
+            (\( base, maybeFile ) ->
+                applyEnvOverrides base
+                    |> Task.map (\cfg -> ( List.foldl (\set c -> set c) cfg source.commandLine, maybeFile ))
+            )
+
+
+{-| A decoder for the Bool at the dotted `key` of a configuration file, or
+`Nothing` when the file does not set it.
+-}
+keyProbe : String -> D.Decoder x (Maybe Bool)
+keyProbe key =
+    nestedProbe (String.split "." key)
+
+
+{-| A decoder for the Bool at the path of object keys `names`, or `Nothing`
+when a key on the way is missing.
+-}
+nestedProbe : List String -> D.Decoder x (Maybe Bool)
+nestedProbe names =
+    case names of
+        [] ->
+            D.map Just D.bool
+
+        name :: rest ->
+            D.optionalField name (nestedProbe rest) Nothing
+
+
+{-| `true` or `false`, as JSON writes a Bool.
+-}
+boolText : Bool -> String
+boolText b =
+    if b then
+        "true"
+
+    else
+        "false"
+
+
+{-| Returns the configuration read from the file `load` describes, its omitted
+keys filled from `modeDefaults`, with that file's path and contents, or
+`modeDefaults` and `Nothing` when the default file does not exist, before any
+environment override.
+-}
+loadBase : EcoConfig -> Maybe FilePath -> FilePath -> Task Exit.Make ( EcoConfig, Maybe ( FilePath, String ) )
+loadBase modeDefaults maybeExplicit root =
     let
         path : FilePath
         path =
@@ -81,15 +185,16 @@ loadBase maybeExplicit root =
                             Task.throw (Exit.MakeConfigNotFound explicitPath)
 
                         Nothing ->
-                            Task.succeed Config.default
+                            Task.succeed ( modeDefaults, Nothing )
 
                 else
                     (File.readUtf8OrError path |> Task.mapError Exit.MakeFileIO)
                         |> Task.andThen
                             (\contents ->
-                                case D.fromByteString Config.decoder contents of
+                                case D.fromByteString (Config.decoderWith modeDefaults) contents of
                                     Ok cfg ->
                                         finishWithWarnings cfg
+                                            |> Task.map (\clamped -> ( clamped, Just ( path, contents ) ))
 
                                     Err err ->
                                         Task.throw (Exit.MakeBadConfig path err)
@@ -178,7 +283,7 @@ set, with the same meaning (plans/native-options-tidy-up.md):
 -}
 subset : List Setting
 subset =
-    [ intSetting (valueFlag "opt-level" "level" "The LLVM optimization level of native output, 0 to 3 (default 2). -O is short for it: -O1 or -O 1.") "ECO_OPT_LEVEL" "native.optLevel" 0 (Just 3) [ "0", "1", "2", "3" ] (\n cfg -> updateNative (\nc -> { nc | optLevel = n }) cfg)
+    [ intSetting (valueFlag "opt-level" "level" "The LLVM optimization level of native output, 0 to 3 (default 0 in dev mode, 2 with --optimize). -O is short for it: -O1 or -O 1.") "ECO_OPT_LEVEL" "native.optLevel" 0 (Just 3) [ "0", "1", "2", "3" ] (\n cfg -> updateNative (\nc -> { nc | optLevel = n }) cfg)
     , intSetting (valueFlag "split-codegen" "count" "How many partitions native output is split into and lowered in parallel: 0 chooses (default), 1 splits nothing.") "ECO_SPLIT_CODEGEN" "native.splitCodegen" 0 Nothing [ "0", "1", "8" ] (\n cfg -> updateNative (\nc -> { nc | splitCodegen = n }) cfg)
     , { flag = valueFlag "parallel-opt" "tier" "How native output split into partitions is optimized: none, dev (fastest, no inlining) or cgu (default)."
       , env = "ECO_PARALLEL_OPT"
@@ -194,7 +299,7 @@ subset =
       , examples = [ "subst", "solver", "diff" ]
       , parse = Config.monoEngineFromString >> Maybe.map (\e cfg -> updateMono (\m -> { m | engine = e }) cfg)
       }
-    , boolSetting (valueFlag "mono-lss" "on-or-off" "Lambda-set specialization, on (default) or off.") "ECO_MONO_LSS" "mono.lss.enabled" (\b -> updateLss (\lss -> { lss | enabled = b }))
+    , boolSetting (valueFlag "mono-lss" "on-or-off" "Lambda-set specialization, on or off (default off in dev mode, on with --optimize).") "ECO_MONO_LSS" "mono.lss.enabled" (\b -> updateLss (\lss -> { lss | enabled = b }))
     , boolSetting (switchFlag "mono-lss-report" "Print a lambda-set specialization census on stderr.") "ECO_REPORT_LSS" "mono.lss.report" (\b -> updateLss (\lss -> { lss | report = b }))
     , intSetting (valueFlag "inline-threshold" "budget" "The size budget of the inliners and of eta expansion, 0 or more (default 10).")
         "ECO_INLINE_THRESHOLD"

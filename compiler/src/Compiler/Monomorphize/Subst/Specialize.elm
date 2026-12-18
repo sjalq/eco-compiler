@@ -70,6 +70,7 @@ import Compiler.IR.Mono.Closure as Closure
 import Compiler.IR.Mono.Intern exposing (Intern)
 import Compiler.IR.Mono.Registry as Registry
 import Compiler.IR.Mono.Traverse as Traverse
+import Compiler.IR.Source.Shader as Shader
 import Compiler.IR.Runtime.CtorTag as CtorTag
 import Compiler.IR.Typed.Optimized as TOpt
 import Compiler.IR.Typed.TypeEnv as TypeEnv
@@ -2653,7 +2654,7 @@ specializeExpr expr subst state =
         TOpt.Str _ value _ ->
             ( Mono.MonoLiteral (Mono.LStr value) Mono.MString, state )
 
-        TOpt.Int _ value meta ->
+        TOpt.Int region value wide meta ->
             let
                 canType =
                     meta.tipe
@@ -2661,12 +2662,17 @@ specializeExpr expr subst state =
                 ( monoType, stateI ) =
                     applySubstFV state subst canType
             in
+            -- An integer literal at Float is its exact value, not toFloat of its wrapped Int (Can.WideInt).
             case monoType of
                 Mono.MFloat ->
-                    ( Mono.MonoLiteral (Mono.LFloat (toFloat value)) monoType, stateI )
+                    ( Mono.MonoLiteral (Mono.LFloat (Can.intLiteralAsFloat value wide)) monoType, stateI )
 
                 _ ->
-                    ( Mono.MonoLiteral (Mono.LInt value) monoType, stateI )
+                    if Can.intLiteralIsExact wide then
+                        ( Mono.MonoLiteral (Mono.LInt value) monoType, stateI )
+
+                    else
+                        System.Crash.crash (Can.inexactIntLiteralMessage region)
 
         TOpt.Float _ value meta ->
             let
@@ -4012,8 +4018,46 @@ specializeExpr expr subst state =
             in
             ( Mono.MonoTupleCreate region allExprs monoType, state3 )
 
-        TOpt.Shader _ _ _ _ ->
-            ( Mono.MonoUnit, state )
+        TOpt.Shader src attributes uniforms meta ->
+            -- The call of `Elm.Kernel.WebGL.shader` the solver engine builds
+            -- (`Solver.Translate.shaderKernelCall`), with `Mono.topDeclOther` for
+            -- `Mono.topSynth`, as each engine does for `Platform.leaf`.
+            let
+                ( monoType, stateS ) =
+                    applySubstFV state subst meta.tipe
+            in
+            ( shaderKernelCall A.zero src attributes uniforms monoType, stateS )
+
+
+{-| The call of the kernel `Elm.Kernel.WebGL.shader` that a GLSL shader of
+type `shaderType` becomes: its source, unescaped (`Shader.unescape`), and the
+names of its attributes and of its uniforms, as two lists in `EverySet.toList`
+order. The kernel has no alias, so it is called at its reference's type, three
+parameters (MONO\_037). `Compiler.Monomorphize.Solver.Translate` builds the
+same call, which `EngineDiff` requires.
+-}
+shaderKernelCall : A.Region -> Shader.Source -> EverySet.EverySet String Name -> EverySet.EverySet String Name -> Mono.MonoType -> Mono.MonoExpr
+shaderKernelCall region (Shader.Source src) attributes uniforms shaderType =
+    let
+        strings =
+            Mono.mList Mono.MString
+
+        nameList names =
+            Mono.MonoList region
+                (List.map (\name -> Mono.MonoLiteral (Mono.LStr name) Mono.MString) (EverySet.toList names))
+                strings
+
+        kernel =
+            Mono.MonoVarKernel region "Elm" "WebGL" "shader" (Mono.mFunction Mono.topDeclOther [ Mono.MString, strings, strings ] shaderType)
+    in
+    Mono.MonoCall region
+        kernel
+        [ Mono.MonoLiteral (Mono.LStr (Shader.unescape src)) Mono.MString
+        , nameList attributes
+        , nameList uniforms
+        ]
+        shaderType
+        Mono.defaultCallInfo
 
 
 {-| Returns the type of the first shared branch in `jumps` or, when there is

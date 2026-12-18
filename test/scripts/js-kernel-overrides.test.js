@@ -51,7 +51,8 @@ function privateEcoHome(elmJson) {
 const ecoHomes = new Map();
 
 // Compiles `main` (the text of src/Main.elm) with `elmJson` and returns the generated JavaScript.
-function compile(main, extraArgs = [], elmJson = ELM_JSON) {
+// `files` maps further paths below the project directory (such as src/Eco/Kernel/X.js) to their text.
+function compile(main, extraArgs = [], elmJson = ELM_JSON, files = {}) {
   const key = JSON.stringify(elmJson.dependencies);
   if (!ecoHomes.has(key)) ecoHomes.set(key, privateEcoHome(elmJson));
   const ecoHome = ecoHomes.get(key);
@@ -59,6 +60,10 @@ function compile(main, extraArgs = [], elmJson = ELM_JSON) {
   fs.writeFileSync(path.join(dir, "elm.json"), JSON.stringify(elmJson, null, 4));
   fs.mkdirSync(path.join(dir, "src"));
   fs.writeFileSync(path.join(dir, "src/Main.elm"), main);
+  for (const [file, text] of Object.entries(files)) {
+    fs.mkdirSync(path.dirname(path.join(dir, file)), { recursive: true });
+    fs.writeFileSync(path.join(dir, file), text);
+  }
   const env = Object.assign({}, process.env, { ECO_HOME: ecoHome });
   const make = spawnSync(process.execPath, [ECO, "make", "src/Main.elm", "--output=o.js", ...extraArgs],
     { cwd: dir, env, encoding: "utf8", timeout: 300000 });
@@ -217,13 +222,70 @@ test("a program without the Bytes kernel gets no _Bytes_read_string override", (
   load(js).Main.init();
 });
 
+// ====== A kernel in a kernel application's own source directory ======
+
+// plans/eco-0.3.0-elm-exp-issue-fixes.md F7 (reduced from spikes/tensor-max): a kernel application
+// (`--kernel-package`) whose src/ holds Eco/Kernel/Probe.js and a module calling it. The JS backend
+// crashed with "Map.!: given key is not an element in the map": Builder.Build parsed the kernel file
+// only to check it, so the generated graph had no node for it.
+const LOCAL_KERNEL_FILES = {
+  "src/Eco/Kernel/Probe.js": `/*
+
+import Elm.Kernel.Utils exposing (Tuple2)
+
+*/
+
+var _Probe_scale = F2(function(k, n)
+{
+	return __Utils_Tuple2(k * n + 1, 'local kernel');
+});
+`,
+  "src/Probe.elm": `module Probe exposing (scale)
+
+import Eco.Kernel.Probe
+
+
+scale : Int -> Int -> ( Int, String )
+scale k n =
+    Eco.Kernel.Probe.scale k n
+`,
+};
+
+const LOCAL_KERNEL_MAIN = `port module Main exposing (main)
+
+import Probe
+
+
+port results : ( Int, String ) -> Cmd msg
+
+
+main : Program () () ()
+main =
+    Platform.worker
+        { init = \\_ -> ( (), results (Probe.scale 6 7) )
+        , update = \\_ m -> ( m, Cmd.none )
+        , subscriptions = \\_ -> Sub.none
+        }
+`;
+
+for (const [label, args] of [["development", []], ["--optimize", ["--optimize"]]]) {
+  test(`a kernel application's own kernel module is linked into a ${label} build`, async () => {
+    const js = compile(LOCAL_KERNEL_MAIN, [...args, "--kernel-package", "eco/local-kernel-test"], ELM_JSON,
+      LOCAL_KERNEL_FILES);
+    assert.strictEqual(count(js, "\nvar _Eco_Probe_scale = "), 1, "the local kernel's code must be emitted once (an Eco.Kernel module's names take the _Eco_ prefix)");
+    const app = load(js).Main.init();
+    const got = await new Promise((resolve) => app.ports.results.subscribe(resolve));
+    assert.deepStrictEqual(got, [43, "local kernel"]);
+  });
+}
+
 // ====== SeqDict `==` (compiler/kernel-overrides/SeqDictEquality.js, plans/js-kernel-overrides.md §5) ======
 
 // test/eco-system's dependencies, with eco/system and eco/experimental as local packages, as
 // run-js-e2e.js compiles it.
 const SYSTEM_ELM_JSON = JSON.parse(fs.readFileSync(path.join(REPO, "test/eco-system/elm.json"), "utf8"));
-const SYSTEM_PACKAGE = ["--local-package", "eco/system=" + path.join(REPO, "system-kernel-cpp"),
-    "--local-package", "eco/experimental=" + path.join(REPO, "experimental-kernel-cpp")];
+const SYSTEM_PACKAGE = ["--local-package", "eco/system=" + path.join(REPO, "system-kernel"),
+    "--local-package", "eco/experimental=" + path.join(REPO, "experimental-kernel")];
 
 // No Debug (--optimize rejects it): the results go out through a port. `checks` is a top-level value,
 // built when the program loads, after the override section.
@@ -455,6 +517,86 @@ for (const [label, args] of [["development", []], ["--optimize", ["--optimize"]]
     assert.deepStrictEqual(got, FLATARRAY_EXPECTED);
   });
 }
+
+// ====== Tensor printing (compiler/kernel-overrides/TensorDebug.js) ======
+
+// A development build prints a tensor as native and the JVM do, `<tensor F64 [2,2] [1,2,3,4]>`, nested in
+// other values too; a Hashed holding a tensor goes through HashedDebug.js, then TensorDebug.js.
+// test/eco-elm-explorations's dependencies (eco/experimental needs elm/bytes and linear-algebra).
+const EXPLORATIONS_ELM_JSON = JSON.parse(fs.readFileSync(path.join(REPO, "test/eco-elm-explorations/elm.json"), "utf8"));
+// That project also depends on eco/test (eco-test/package), which ships with eco, not the registry.
+const EXPLORATIONS_PACKAGES = SYSTEM_PACKAGE.concat(
+    ["--local-package", "eco/test=" + path.join(REPO, "eco-test", "package")]);
+
+const TENSOR_DEBUG_MAIN = `port module Main exposing (main)
+
+import Hash
+import Tensor exposing (DType(..))
+
+
+port results : List String -> Cmd msg
+
+
+main : Program () () ()
+main =
+    Platform.worker
+        { init = \\_ -> ( (), results checks )
+        , update = \\_ m -> ( m, Cmd.none )
+        , subscriptions = \\_ -> Sub.none
+        }
+
+
+t : DType -> List Int -> List Float -> Tensor.Tensor
+t d s xs =
+    Maybe.withDefault (Tensor.fromFloatList []) (Tensor.fromList d s xs)
+
+
+checks : List String
+checks =
+    [ Debug.toString (t F64 [ 2, 2 ] [ 1, 2.5, -3, 4 ])
+    , Debug.toString (t F32 [ 1 ] [ 0.5 ])
+    , Debug.toString (Tensor.fromIntList I64 [ 2 ] [ -3, 4 ] |> Maybe.withDefault (Tensor.fromFloatList []))
+    , Debug.toString (t U8 [] [ 255 ])
+    , Debug.toString (t Boolean [ 2 ] [ 1, 0 ])
+    , Debug.toString (t F64 [ 0, 3 ] [])
+    , Debug.toString { tensor = t I32 [ 1 ] [ 7 ], n = 1 }
+    , Debug.toString (Hash.hashed (t F64 [ 1 ] [ 2 ]))
+    , Debug.toString [ 1, 2 ]
+    ]
+`;
+
+const TENSOR_DEBUG_EXPECTED = [
+  "<tensor F64 [2,2] [1,2.5,-3,4]>",
+  "<tensor F32 [1] [0.5]>",
+  "<tensor I64 [2] [-3,4]>",
+  "<tensor U8 [] [255]>",
+  "<tensor Boolean [2] [True,False]>",
+  "<tensor F64 [0,3] []>",
+  "{ n = 1, tensor = <tensor I32 [1] [7]> }",
+  "<tensor F64 [1] [2]>",
+  "[1,2]",
+];
+
+test("a development build prints a tensor in the Tensor form, nested and inside a Hashed", async () => {
+  const js = compile(TENSOR_DEBUG_MAIN, EXPLORATIONS_PACKAGES, EXPLORATIONS_ELM_JSON);
+  assert.strictEqual(count(js, "\nvar _KernelOverride_tensorStockToAnsiString = _Debug_toAnsiString;"), 1,
+    "TensorDebug.js must be emitted once");
+  assert.strictEqual(count(js, "\nvar _KernelOverride_stockToAnsiString = _Debug_toAnsiString;"), 1,
+    "HashedDebug.js must be emitted once");
+  const app = load(js).Main.init();
+  const got = await new Promise((resolve) => app.ports.results.subscribe(resolve));
+  assert.deepStrictEqual(got, TENSOR_DEBUG_EXPECTED);
+});
+
+test("a program without the Tensor kernel gets no TensorDebug.js", () => {
+  const js = compile(`module Main exposing (main)
+
+main : Program () () ()
+main =
+    Platform.worker { init = \\_ -> ( (), Cmd.none ), update = \\_ m -> ( m, Cmd.none ), subscriptions = \\_ -> Sub.none }
+`);
+  assert.strictEqual(count(js, "_KernelOverride_tensorStockToAnsiString"), 0);
+});
 
 test("a program without SeqDict gets no SeqDict _Utils_eqHelp rebinding", () => {
   const js = compile(NO_BYTES_MAIN);

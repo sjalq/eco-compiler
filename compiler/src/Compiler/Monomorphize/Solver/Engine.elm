@@ -34,8 +34,7 @@ store, so it clears those fields on the way in and restores them on the way out.
 `lssRootAnn` also holds a Point but is carried across the swap unchanged.
 
 `Step a` is `S -> ( a, S )`: plain state passing, with no failure channel. A
-construct the engine cannot handle, or a broken internal invariant, aborts the
-process through `crashFailure`. A spec watchdog trip in `enqueueSpec` is instead
+broken internal invariant aborts the process through `crashFailure`. A spec watchdog trip in `enqueueSpec` is instead
 recorded in `ItemAux.pendingFailure`, for the driver in
 `Compiler.Monomorphize.Solver.Monomorphize` to report once the item finishes. The few
 combinators kept (`traverse`, `traverseNonempty`, `foldlS`, `scoped`,
@@ -1678,14 +1677,12 @@ membersClass members table =
         "l"
 
 
-{-| Records a failure that reaches the user as an error, a spec watchdog trip
-or an unsupported construct, in `ItemAux.pendingFailure`, unless one is
-already recorded, which is kept.
+{-| Records a failure that reaches the user as an error, a spec watchdog trip,
+in `ItemAux.pendingFailure`, unless one is already recorded, which is kept.
 
 The failure does not stop the current item: the spec that tripped the
-watchdog is still created and scheduled, an unsupported expression is
-translated as a unit placeholder, and the driver reads the failure after the
-item finishes.
+watchdog is still created and scheduled, and the driver reads the failure
+after the item finishes.
 
 -}
 notePendingFailure : Failure -> S -> S
@@ -2109,7 +2106,8 @@ type QPre
 
 The store-scoped fields are the ones `clearedAux` empties, which hold Points or
 Point indices of the item's store: `ecoResidualReads`, `ecoResidualKeyReads`,
-`arrowMemo`, `groundLoads`, `arrowOfSlot`, `zonkLog`, `qLog` and `qSigRoot`.
+`arrowMemo`, `groundLoads`, `arrowOfSlot`, `zonkLog`, `qLog`, `qSigRoot` and
+`isolatedVarPoints`.
 `withScratchStore` clears them for the scratch store and restores them
 afterwards (`clearedAux`, `restoredAux`). A Point leaking across that swap names
 an unrelated Point of the other store, and can end up in a signature, which is
@@ -2130,7 +2128,9 @@ is the instance tag of the code being translated, 0 outside any instance.
 re-translated, with its lambda id and arity. `arrowMemo` maps an arrow's id to
 its lambda-set slot. `arrowOfSlot`, `zonkLog`, `qLog` and `qSigRoot` are census
 logs, filled only when their census is on. `pendingFailure` is a spec watchdog
-failure waiting for the driver.
+failure waiting for the driver. `isolatedVarPoints` holds the keys of the Points
+an isolated load (`Store.loadTypeIsolated`, a fresh instantiation) minted for a
+type variable; `harvestSuperTableExcept` leaves them out.
 
 -}
 type alias ItemAux =
@@ -2149,6 +2149,7 @@ type alias ItemAux =
     , qLog : List QEntry -- newest first
     , qSigRoot : Maybe Vars.Variable -- the definition's root type, unified with the demand
     , pendingFailure : Maybe Failure
+    , isolatedVarPoints : BitSet
     }
 
 
@@ -2156,7 +2157,7 @@ type alias ItemAux =
 -}
 emptyItemAux : ItemAux
 emptyItemAux =
-    { lssRootAnn = Nothing, ecoResidualReads = [], ecoResidualKeyReads = [], loopParams = Nothing, currentSpecId = Nothing, demandQualified = CoreDict.empty, currentLocalInstance = 0, retranslating = Nothing, arrowMemo = CoreDict.empty, groundLoads = Kv.empty, arrowOfSlot = CoreDict.empty, zonkLog = [], qLog = [], qSigRoot = Nothing, pendingFailure = Nothing }
+    { lssRootAnn = Nothing, ecoResidualReads = [], ecoResidualKeyReads = [], loopParams = Nothing, currentSpecId = Nothing, demandQualified = CoreDict.empty, currentLocalInstance = 0, retranslating = Nothing, arrowMemo = CoreDict.empty, groundLoads = Kv.empty, arrowOfSlot = CoreDict.empty, zonkLog = [], qLog = [], qSigRoot = Nothing, pendingFailure = Nothing, isolatedVarPoints = BitSet.empty }
 
 
 {-| Returns `aux` with every store-scoped field emptied (see `ItemAux`), for
@@ -2169,7 +2170,7 @@ also holds a Point but is kept. A field emptied here must also be restored in
 -}
 clearedAux : ItemAux -> ItemAux
 clearedAux aux =
-    { aux | ecoResidualReads = [], ecoResidualKeyReads = [], arrowMemo = CoreDict.empty, groundLoads = Kv.empty, arrowOfSlot = CoreDict.empty, zonkLog = [], qLog = [], qSigRoot = Nothing }
+    { aux | ecoResidualReads = [], ecoResidualKeyReads = [], arrowMemo = CoreDict.empty, groundLoads = Kv.empty, arrowOfSlot = CoreDict.empty, zonkLog = [], qLog = [], qSigRoot = Nothing, isolatedVarPoints = BitSet.empty }
 
 
 {-| Returns the `ItemAux` to continue with on leaving a scratch store: `inner`,
@@ -2180,7 +2181,7 @@ with every store-scoped field, and also `currentLocalInstance` and
 -}
 restoredAux : ItemAux -> ItemAux -> ItemAux
 restoredAux outer inner =
-    { inner | ecoResidualReads = outer.ecoResidualReads, ecoResidualKeyReads = outer.ecoResidualKeyReads, arrowMemo = outer.arrowMemo, groundLoads = outer.groundLoads, arrowOfSlot = outer.arrowOfSlot, zonkLog = outer.zonkLog, qLog = outer.qLog, qSigRoot = outer.qSigRoot, currentLocalInstance = outer.currentLocalInstance, retranslating = outer.retranslating }
+    { inner | ecoResidualReads = outer.ecoResidualReads, ecoResidualKeyReads = outer.ecoResidualKeyReads, arrowMemo = outer.arrowMemo, groundLoads = outer.groundLoads, arrowOfSlot = outer.arrowOfSlot, zonkLog = outer.zonkLog, qLog = outer.qLog, qSigRoot = outer.qSigRoot, isolatedVarPoints = outer.isolatedVarPoints, currentLocalInstance = outer.currentLocalInstance, retranslating = outer.retranslating }
 
 
 {-| Empties the recorded residual reads, before an item is translated again
@@ -2245,23 +2246,20 @@ type alias NumberInstance =
 
 {-| A reason monomorphization cannot go on.
 
-`Unsupported` is a construct the engine does not handle, such as a GLSL
-shader. `UnifyMismatch` is a unification that had to succeed and failed.
+`UnifyMismatch` is a unification that had to succeed and failed.
 `EngineBug` is a broken internal invariant. Inside a `Step` the last two abort
 the process through `crashFailure`; the driver in
 `Compiler.Monomorphize.Solver.Monomorphize` also returns some `EngineBug`s as an
 `Err`.
 
-`LimitExceeded` is a spec watchdog trip (see `checkSpecWatchdogs`), and
-`Unsupported` a construct of the user's program. Neither is a compiler bug, so
-neither goes through `crashFailure`: each is recorded in
+`LimitExceeded` is a spec watchdog trip (see `checkSpecWatchdogs`). It is not
+a compiler bug, so it does not go through `crashFailure`: it is recorded in
 `ItemAux.pendingFailure`, and the driver returns it as an `Err` once the
 current item finishes.
 
 -}
 type Failure
-    = Unsupported String
-    | UnifyMismatch String
+    = UnifyMismatch String
     | EngineBug String
     | LimitExceeded String
 
@@ -2411,9 +2409,6 @@ is, without a prefix that would present it as a compiler fault.
 renderFailure : Failure -> String
 renderFailure failure =
     case failure of
-        Unsupported msg ->
-            "MonoSolver.unsupported: " ++ msg
-
         UnifyMismatch msg ->
             "MonoSolver.unify-mismatch: " ++ msg
 
@@ -2427,9 +2422,9 @@ renderFailure failure =
 {-| Aborts the process with the `renderFailure` message of `f`. Its result type
 is free, so it can stand wherever a value or a `Step` is expected.
 
-It is for `UnifyMismatch` and `EngineBug`. A `LimitExceeded` or
-`Unsupported` failure is recorded with `ItemAux.pendingFailure` instead, so
-that it reaches the user as an ordinary error.
+It is for `UnifyMismatch` and `EngineBug`. A `LimitExceeded` failure is
+recorded with `ItemAux.pendingFailure` instead, so that it reaches the user as
+an ordinary error.
 
 -}
 crashFailure : Failure -> a
@@ -3108,6 +3103,7 @@ freshStore =
         , schemeBinderVars = CoreDict.empty
         , recording = False
         , trackSynthetic = False
+        , wideIntLiterals = []
         }
     }
 
@@ -3342,7 +3338,8 @@ scoped step s0 =
 
 
 {-| Adds to `superTable` a `number` constraint for every MVarId whose Point in
-the item's store is constrained to `number`, except the MVarIds in `excluded`.
+the item's store is constrained to `number`, except the MVarIds in `excluded`
+and the Points an isolated load minted (`ItemAux.isolatedVarPoints`).
 Only the first MVarId to mint each Point (`revMemo`) is considered.
 
 The caller excludes the annotation variables of the item's own global. Each
@@ -3350,6 +3347,15 @@ spec of that global instantiates them at a different type, so a `number`
 constraint learnt in one spec does not hold in another, and recording it would
 make another spec's unresolved variables default to `Int` at a call site that
 expects a boxed value.
+
+A Point an isolated load minted is a fresh instantiation, such as a callee's
+annotation variable at one call (`Translate.instantiate`). A `number` learnt for
+it holds for that instantiation only, and the variable it is named after
+belongs to the callee's scheme, so it is never recorded either: it would make
+the callee's variable a `number` in every later spec that leaves it erased
+(plans/eco-0.3.0-elm-exp-issue-fixes.md F4: `taggerFunction`'s free `a`, made a
+`number` by a call at an `Int` message, became `Int` at a custom-type message's
+call).
 
 -}
 harvestSuperTableExcept : EverySet.EverySet Int Int -> S -> S
@@ -3363,7 +3369,7 @@ harvestSuperTableExcept excluded s =
                     ( store, super )
 
                 Just mvarId ->
-                    if EverySet.member identity (mvarIdKey mvarId) excluded then
+                    if EverySet.member identity (mvarIdKey mvarId) excluded || BitSet.member pointIdx s.itemAux.isolatedVarPoints then
                         ( store, super )
 
                     else

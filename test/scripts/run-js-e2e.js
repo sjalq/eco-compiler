@@ -9,13 +9,19 @@
 //   node test/scripts/run-js-e2e.js --project <name> --record <TestName>
 //
 // Projects (default: all, in this order; projectSpecs below):
-//   eco-system       test/eco-system, compiled with --local-package eco/system=<repo>/system-kernel-cpp
-//                    and eco/experimental=<repo>/experimental-kernel-cpp
+//   eco-system       test/eco-system, compiled with --local-package eco/system=<repo>/system-kernel
+//                    and eco/experimental=<repo>/experimental-kernel
 //   elm-conformance  test/elm-conformance, stock elm packages only (elm/core, elm/json,
 //                    elm/regex, elm/bytes, elm/url, elm/parser, elm/time): the Elm-vs-eco
 //                    conformance tests, which the native harness
 //                    runs too. Compiled programs get the mode guard
 //                    (patchModeGuard), and `-- SKIP-JS:` is a failure there.
+//   elm-explorations test/elm-explorations, the elm-explorations/* packages (registry packages):
+//                    plain programs whose CHECK lines come from stock Elm; `-- SKIP-JS:` is a
+//                    failure there.
+//   eco-elm-explorations  test/eco-elm-explorations, eco-specific programs over the
+//                    elm-explorations packages, compiled with eco/system and eco/experimental
+//                    as eco-system is, and eco/test (the eco-test worker).
 // For every <project>/src/*.elm with a top-level `main`:
 //   1. The test project (elm.json + src/*.elm) is mirrored into <build>/test/js-e2e/<name>/project
 //      (files are only rewritten when their content changed, so the compiler's caches and
@@ -52,7 +58,8 @@
 //      it only for behaviour that genuinely exists only natively, always with a reason.
 //      `-- LINUX-ONLY: <reason>` skips it on a host that is not Linux, as the native
 //      harnesses do (test/CheckPatterns.hpp). `-- XFAIL-NATIVE:` is ignored here, as are
-//      `-- BOXES:` and `-- XFAIL-BOXES:` (the JIT harness's box census checks).
+//      `-- BOXES:` and `-- XFAIL-BOXES:` (the JIT harness's box census checks) and
+//      `-- SKIP-JVM:` (the JVM runner's skip, test/scripts/run-jvm-e2e.js).
 //   --record <TestName> runs one test without checking it and prints each non-empty output
 //   line as `-- CHECK: <line>`; it fails if the run fails or prints non-ASCII.
 // Each test's output is kept in <build>/test/js-e2e/<name>/out/<Name>.log. Each project prints
@@ -155,7 +162,8 @@ function extractCheckPatterns(content) {
             const wordEnd = ws < 0 ? -1 : base + ws;
             if (colon >= 0 && (wordEnd < 0 || colon < wordEnd)) {
                 const word = line.slice(base + 1, colon);
-                if (!word.startsWith('MLIR')) {
+                // `-- CHECK-MODE:` is a harness directive, not a CHECK (CheckPatterns.hpp).
+                if (!word.startsWith('MLIR') && word !== 'MODE') {
                     throw new Error('unsupported CHECK variant in test file: ' + line.slice(pos, colon + 1) +
                         ' (supported: CHECK, CHECK-NOT, CHECK-DAG, CHECK-SAME, CHECK-NEXT, CHECK-LABEL)');
                 }
@@ -425,8 +433,9 @@ function launcher(name) {
 // Char equality whose debug-mode answer differs from --optimize throws (patchModeGuard);
 // `allowSkipJs: false` makes a `-- SKIP-JS:` line a failure.
 function projectSpecs(repo) {
-    const pkgDir = path.join(repo, 'system-kernel-cpp');
-    const expDir = path.join(repo, 'experimental-kernel-cpp');
+    const pkgDir = path.join(repo, 'system-kernel');
+    const expDir = path.join(repo, 'experimental-kernel');
+    const ecoTestDir = path.join(repo, 'eco-test', 'package');
     return [
         { name: 'eco-system', dir: path.join(repo, 'test', 'eco-system'),
           localPackages: ['eco/system=' + pkgDir, 'eco/experimental=' + expDir],
@@ -437,6 +446,15 @@ function projectSpecs(repo) {
           localPackages: [], sharedInputs: [],
           modeGuard: true, allowSkipJs: false,
           unicodeTables: path.join(repo, 'runtime', 'src', 'allocator', 'CaseMapTables.hpp') },
+        { name: 'elm-explorations', dir: path.join(repo, 'test', 'elm-explorations'),
+          localPackages: [], sharedInputs: [],
+          modeGuard: false, allowSkipJs: false },
+        { name: 'eco-elm-explorations', dir: path.join(repo, 'test', 'eco-elm-explorations'),
+          localPackages: ['eco/system=' + pkgDir, 'eco/experimental=' + expDir, 'eco/test=' + ecoTestDir],
+          sharedInputs: [path.join(pkgDir, 'src'), path.join(pkgDir, 'elm.json'),
+                         path.join(expDir, 'src'), path.join(expDir, 'elm.json'),
+                         path.join(ecoTestDir, 'src'), path.join(ecoTestDir, 'elm.json')],
+          modeGuard: false, allowSkipJs: true },
     ];
 }
 

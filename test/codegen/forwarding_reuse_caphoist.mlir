@@ -1,16 +1,12 @@
 // RUN: env ECO_ALLOC_HOIST=1 %ecoc %s -emit=llvm 2>&1 | %FileCheck %s
 // RUN: env ECO_ALLOC_HOIST=1 %ecoc %s -emit=jit 2>&1 | %FileCheck %s --check-prefix=JIT
 //
-// C001: An eco-cap-covered helper is stamped gc-leaf by EcoGcFreePropagation
-// before applyCapacityHoisting inserts a conditional eco_ensure_nursery_slow
-// ahead of calls to it in uncovered callers. reuseInlineDerefs must NOT share
-// a forwarding resolution across a call to a covered callee in an uncovered
-// caller.
-
+// HEAP_030 resolves directly. GC-capable calls must still get a
+// statepoint, including guards inserted by capacity hoisting.
 // CHECK-LABEL: define {{.*}} @across_covered(
-// CHECK: call {{.*}}@eco_follow_forward(
+// CHECK-NOT: call {{.*}}@eco_follow_forward(
 // CHECK: gc.statepoint{{.*}}@eco_ensure_nursery_slow
-// CHECK: call {{.*}}@eco_follow_forward(
+// CHECK-NOT: call {{.*}}@eco_follow_forward(
 // CHECK: ret
 // JIT: [eco.dbg] 42
 

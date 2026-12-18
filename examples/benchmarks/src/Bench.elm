@@ -16,8 +16,9 @@ Each workload is a module exposing `bench : Int -> Bool`: it does its work at th
 checks its own result, giving `True` if it is right. How each one checks is in its module's
 documentation: a closed form or an independent recomputation where there is one, otherwise
 known answers for the sizes that have them. It runs `--warmup` times untimed, then `--runs`
-times timed (the check included); the table shows the median and fastest run in milliseconds
-(lower is better; `Time.now` has 1 ms resolution). The program exits with status 1 if any run of
+times timed (the check included); the table shows the median, fastest and mean run in
+milliseconds (lower is better; `Time.now` has 1 ms resolution), and `--json` also gives each timed
+run's time in run order (`timesMs`). The program exits with status 1 if any run of
 any workload fails its check.
 
 Each workload has two default sizes. The JavaScript size (`size`) makes it take at least 200 ms on
@@ -227,14 +228,15 @@ portableWorkloads =
     , Workload "json-encode" "Encode.encode 0 and 4 of size nested objects" JsonEncode.bench 7000 7000 Nothing
     , Workload "csv-parser" "elm/parser CSV: size documents of 400 rows" CsvParser.bench 340 340 Nothing
     , Workload "lexer" "elm/parser lexer: size documents of 600 tokens" Lexer.bench 125 125 Nothing
-    , Workload "list-indexed-map" "List.indexedMap over 20,000 Ints, a chunked list and a cons spine alternately, size rounds" ListSpans.benchIndexedMap 250 250 Nothing
-    , Workload "list-filter-map" "List.filterMap keeping a third of 20,000 Ints, chunked and cons spines alternately, size rounds" ListSpans.benchFilterMap 500 500 Nothing
-    , Workload "list-foldr" "List.foldr with an order-dependent step over 20,000 Ints, chunked and cons spines alternately, size rounds" ListSpans.benchFoldr 800 800 Nothing
-    , Workload "list-append" "++ of a 20,000-Int chunked list and a 20,000-Int cons spine, both orders, summed, size rounds" ListSpans.benchAppend 500 500 Nothing
-    , Workload "list-reverse" "List.reverse of 20,000 Ints, chunked and cons spines alternately, size rounds" ListSpans.benchReverse 900 900 Nothing
-    , Workload "list-take-drop" "List.take and drop of half of 20,000 Ints, chunked and cons spines alternately, size rounds" ListSpans.benchTakeDrop 1500 1500 Nothing
-    , Workload "list-length" "List.length of 20,000-Int chunked lists and cons spines, size rounds" ListSpans.benchLength 1400 1400 Nothing
-    , Workload "list-map-cons" "List.map over a 20,000-Int cons spine, summed, size rounds" ListSpans.benchMapCons 500 500 Nothing
+    , Workload "list-indexed-map" "List.indexedMap over 20,000 Ints, a List.range and a foldl-consed list alternately (both chunked natively; on the JVM the List.range is chunked, the foldl-consed list cons cells), size rounds" ListSpans.benchIndexedMap 250 250 Nothing
+    , Workload "list-filter-map" "List.filterMap keeping a third of 20,000 Ints, a List.range and a foldl-consed list alternately (both chunked natively; on the JVM the List.range is chunked, the foldl-consed list cons cells), size rounds" ListSpans.benchFilterMap 500 500 Nothing
+    , Workload "list-foldr" "List.foldr with an order-dependent step over 20,000 Ints, a List.range and a foldl-consed list alternately (both chunked natively; on the JVM the List.range is chunked, the foldl-consed list cons cells), size rounds" ListSpans.benchFoldr 800 800 Nothing
+    , Workload "list-prepend-append" "[ i ] ++ acc and [ i, i ] ++ acc, size times, onto a 20,000-Int cons spine, summed" ListSpans.benchPrependAppend 2000000 2000000 Nothing
+    , Workload "list-append" "++ of a 20,000-Int List.range and a 20,000-Int foldl-consed list (both chunked natively; on the JVM the List.range is chunked, the foldl-consed list cons cells), both orders, summed, size rounds" ListSpans.benchAppend 500 500 Nothing
+    , Workload "list-reverse" "List.reverse of 20,000 Ints, a List.range and a foldl-consed list alternately (both chunked natively; on the JVM the List.range is chunked, the foldl-consed list cons cells), size rounds" ListSpans.benchReverse 900 900 Nothing
+    , Workload "list-take-drop" "List.take and drop of half of 20,000 Ints, a List.range and a foldl-consed list alternately (both chunked natively; on the JVM the List.range is chunked, the foldl-consed list cons cells), size rounds" ListSpans.benchTakeDrop 1500 1500 Nothing
+    , Workload "list-length" "List.length of a 20,000-Int List.range and a 20,000-Int foldl-consed list (both chunked natively; on the JVM the List.range is chunked, the foldl-consed list cons cells), size rounds" ListSpans.benchLength 1400 1400 Nothing
+    , Workload "list-map-cons" "List.map over a 20,000-Int foldl-consed list (chunked natively, cons cells on the JVM), summed, size rounds" ListSpans.benchMapCons 500 500 Nothing
     , Workload "list-short" "1,000 lists of 4-32 Ints mapped, filtered and folded per round, size rounds" ListSpans.benchShort 160 160 Nothing
     , Workload "list-walk-map" "dot product walked size times over a List Float from List.map" ListOrigin.benchMap 160000 160000 Nothing
     , Workload "list-walk-take" "the same over an equal list from List.take" ListOrigin.benchTake 160000 160000 Nothing
@@ -321,7 +323,7 @@ portableWorkloads =
     , Workload "array-get-1m-boxed" "size Array.get reads of 1,000,000 records, scattered, summed" ArrayRead.benchGet1mBoxed 2000000 4000000 Nothing
     , Workload "array-get-seq-1m" "size Array.get reads of 1,000,000 Ints in index order, summed" ArrayRead.benchGetSeq1m 10000000 20000000 Nothing
     , Workload "array-bsearch-1m" "size binary searches with Array.get in 1,000,000 sorted Ints" ArrayRead.benchBsearch1m 2000000 2000000 Nothing
-    , Workload "cb-list-accessor" "List.map .v over 20,000 records, cons and chunked spines alternately, summed, size rounds" CallbackShapes.benchListAccessor 900 900 Nothing
+    , Workload "cb-list-accessor" "List.map .v over 20,000 records, a foldl-consed list and its double reverse alternately (both chunked natively; cons cells and a chunk on the JVM), summed, size rounds" CallbackShapes.benchListAccessor 900 900 Nothing
     , Workload "cb-list-any-kernel" "List.any isNaN over 20,000 Floats, none NaN, size rounds" CallbackShapes.benchListAnyKernel 1400 1400 Nothing
     , Workload "cb-list-filter-pap" "List.filter (String.startsWith p) over 20,000 decimal strings, size rounds" CallbackShapes.benchListFilterPap 450 450 Nothing
     , Workload "cb-list-map2-kernel" "List.map2 (+) over two 20,000-Int lists, summed, size rounds" CallbackShapes.benchListMap2Kernel 700 700 Nothing
@@ -373,7 +375,7 @@ ecoOnlyWorkloads =
     , Workload "seqdict-union-small" "dict-union-small's work on SeqDict: small into large, insert-sized" SeqDictAlgebra.benchUnionSmall 200000 200000 Nothing
     , Workload "seqset-union-small" "the same on SeqSet" SeqSetOps.benchUnionSmall 200000 200000 Nothing
     , Workload "seqdict-longkey" "dict-longkey's work on SeqDict String: every key hashed in full" SeqLargeKeys.benchLongKey 40000 40000 Nothing
-    , Workload "ja-roundtrip" "Json.Auto.encode the 20,000 rows and decode them back with Json.Auto.decoder, size times" JsonAutoBench.roundTrip 1000000 1000000 Nothing
+    , Workload "ja-roundtrip" "size iterations of: Json.Auto.encode the 20,000 rows (a view), decode it at its own type (constant time), compare the head" JsonAutoBench.roundTrip 1000000 1000000 Nothing
     , Workload "ja-encode-text" "Json.Encode.encode the 20,000 rows' Json.Auto view, size times" JsonAutoBench.encodeText 18 18 Nothing
     , Workload "ja-encode-handwritten" "the same rows with a handwritten encoder (ja-encode-text's work), size times" JsonAutoBench.encodeHandwritten 18 18 Nothing
     , Workload "ja-decode-text" "decode the rows' text with Json.Auto.decoder (jr-rows-decode's work), size times" JsonAutoBench.decodeText 18 18 Nothing
@@ -535,7 +537,9 @@ timeOnce bench size =
 type alias Measurement =
     { ok : Bool
     , median : Float
+    , mean : Float
     , fastest : Int
+    , times : List Int
     }
 
 
@@ -546,12 +550,17 @@ measure options w size =
         |> Task.map
             (\samples ->
                 let
+                    inOrder =
+                        List.map Tuple.first samples
+
                     times =
-                        List.sort (List.map Tuple.first samples)
+                        List.sort inOrder
                 in
                 { ok = List.all Tuple.second samples
                 , median = median times
+                , mean = toFloat (List.sum inOrder) / toFloat (max 1 (List.length inOrder))
                 , fastest = List.head times |> Maybe.withDefault 0
+                , times = inOrder
                 }
             )
 
@@ -576,13 +585,14 @@ median sorted =
 -- OUTPUT
 
 
-row : String -> String -> String -> String -> String -> String
-row name size check med fastest =
+row : String -> String -> String -> String -> String -> String -> String
+row name size check med fastest mean =
     String.padRight 17 ' ' name
         ++ String.padLeft 9 ' ' size
         ++ String.padLeft 7 ' ' check
         ++ String.padLeft 11 ' ' med
         ++ String.padLeft 9 ' ' fastest
+        ++ String.padLeft 11 ' ' mean
 
 
 type alias Outcome =
@@ -607,7 +617,7 @@ runOne env options ( w, size ) =
                     Task.succeed outcome
 
                 else
-                    Stream.logLine (row w.name (String.fromInt size) (checkText m.ok) (String.fromFloat m.median) (String.fromInt m.fastest)) env.stdout
+                    Stream.logLine (row w.name (String.fromInt size) (checkText m.ok) (String.fromFloat m.median) (String.fromInt m.fastest) (String.fromFloat (toFloat (round (m.mean * 10)) / 10))) env.stdout
                         |> Task.map (\_ -> outcome)
             )
 
@@ -631,6 +641,8 @@ encodeOutcomes options outcomes =
                 , ( "ok", Encode.bool o.measurement.ok )
                 , ( "medianMs", Encode.float o.measurement.median )
                 , ( "fastestMs", Encode.int o.measurement.fastest )
+                , ( "meanMs", Encode.float o.measurement.mean )
+                , ( "timesMs", Encode.list Encode.int o.measurement.times )
                 ]
     in
     Encode.encode 2
@@ -661,7 +673,7 @@ runAll env options =
 
             else
                 Stream.logLine ("warmup " ++ String.fromInt options.warmup ++ ", runs " ++ String.fromInt options.runs ++ "; times in ms, lower is better\n") env.stdout
-                    |> Task.andThen (\_ -> Stream.logLine (row "workload" "size" "check" "median" "fastest") env.stdout)
+                    |> Task.andThen (\_ -> Stream.logLine (row "workload" "size" "check" "median" "fastest" "mean") env.stdout)
     in
     header
         |> Task.andThen (\_ -> List.foldl step (Task.succeed []) chosen)

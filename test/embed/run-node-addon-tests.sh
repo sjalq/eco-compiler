@@ -21,6 +21,10 @@ BUILD=${2:?usage: run-node-addon-tests.sh <repo-root> <build-dir> [node]}
 NODE=${3:-node}
 OUT="$BUILD/test/node-addon"
 BOOT="$BUILD/runtime/src/codegen/eco-boot-native"
+# The build mode of every native (MLIR) compile: optimized, with Debug allowed (Orders prints
+# through Debug.log), as every standard build is (plans/dev-and-optimized-modes.md). The JS
+# builds keep no mode flag: for JavaScript, --optimize --debug is an error.
+NATIVE_MODE="--optimize --debug"
 # index.js otherwise loads guida.js from the `build/` preset's tree, not this build's.
 GUIDA_JS_PATH="$BUILD/compiler/build-xhr/bin/guida.js"
 export GUIDA_JS_PATH
@@ -40,7 +44,7 @@ cp "$ROOT/test/elm/src/PortEchoTest.elm" "$OUT/proj/src/PortEchoTest.elm"
   && { ulimit -s unlimited 2>/dev/null || ulimit -s "$(ulimit -H -s)" 2>/dev/null || true; } \
   && s=$(ulimit -s) && k=500000 \
   && { [ "$s" = unlimited ] || [ $((s / 10 * 9)) -ge $k ] || k=$((s / 10 * 9)); } \
-  && "$NODE" --stack-size=$k "$ROOT/compiler/bin/index.js" make src/PortEchoTest.elm \
+  && "$NODE" --stack-size=$k "$ROOT/compiler/bin/index.js" make src/PortEchoTest.elm $NATIVE_MODE \
        --output="$OUT/pe.mlir" ) > "$OUT/compile.log" 2>&1 \
     || { cat "$OUT/compile.log"; echo "node-addon: FAILED to compile"; exit 1; }
 "$BOOT" "$OUT/pe.mlir" -o "$OUT/elm.node" > "$OUT/lower.log" 2>&1 \
@@ -48,18 +52,21 @@ cp "$ROOT/test/elm/src/PortEchoTest.elm" "$OUT/proj/src/PortEchoTest.elm"
 
 # The parity fixtures (test/embed/*Service.elm), each built twice: for the JS backend (<P>-js.js)
 # and as a Node addon (<P>-node.node, with its shim <P>-node.js). test/eco-divergence's elm.json,
-# for its elm/bytes dependency.
+# for its elm/bytes dependency; it depends on eco/system too, so eco/system is passed as a local
+# package (no installed eco sits beside the build's compiler).
 mkdir -p "$OUT/parity/src"
 cp "$ROOT/test/eco-divergence/elm.json" "$OUT/parity/elm.json"
 for P in BytesEchoService ValuesService JsonFlagsService; do
     echo "node-addon: compiling $P (JS backend and addon)"
     cp "$ROOT/test/embed/$P.elm" "$OUT/parity/src/$P.elm"
     for TARGET in "$P.mlir" "$P-js.js"; do
+        case "$TARGET" in *.mlir) MODE=$NATIVE_MODE ;; *) MODE= ;; esac
         ( cd "$OUT/parity" \
           && { ulimit -s unlimited 2>/dev/null || ulimit -s "$(ulimit -H -s)" 2>/dev/null || true; } \
           && s=$(ulimit -s) && k=500000 \
           && { [ "$s" = unlimited ] || [ $((s / 10 * 9)) -ge $k ] || k=$((s / 10 * 9)); } \
-          && "$NODE" --stack-size=$k "$ROOT/compiler/bin/index.js" make "src/$P.elm" \
+          && "$NODE" --stack-size=$k "$ROOT/compiler/bin/index.js" make "src/$P.elm" $MODE \
+               --local-package eco/system="$ROOT/system-kernel" \
                --output="$OUT/$TARGET" ) > "$OUT/$TARGET.log" 2>&1 \
             || { cat "$OUT/$TARGET.log"; echo "node-addon: FAILED to compile $TARGET"; exit 1; }
     done
@@ -77,9 +84,9 @@ cp "$ROOT/test/embed/NativeValuesService.elm" "$OUT/native/src/NativeValuesServi
   && { ulimit -s unlimited 2>/dev/null || ulimit -s "$(ulimit -H -s)" 2>/dev/null || true; } \
   && s=$(ulimit -s) && k=500000 \
   && { [ "$s" = unlimited ] || [ $((s / 10 * 9)) -ge $k ] || k=$((s / 10 * 9)); } \
-  && "$NODE" --stack-size=$k "$ROOT/compiler/bin/index.js" make src/NativeValuesService.elm \
-       --local-package eco/system="$ROOT/system-kernel-cpp" \
-       --local-package eco/experimental="$ROOT/experimental-kernel-cpp" --output="$OUT/NativeValuesService.mlir" ) > "$OUT/NativeValuesService.log" 2>&1 \
+  && "$NODE" --stack-size=$k "$ROOT/compiler/bin/index.js" make src/NativeValuesService.elm $NATIVE_MODE \
+       --local-package eco/system="$ROOT/system-kernel" \
+       --local-package eco/experimental="$ROOT/experimental-kernel" --output="$OUT/NativeValuesService.mlir" ) > "$OUT/NativeValuesService.log" 2>&1 \
     || { cat "$OUT/NativeValuesService.log"; echo "node-addon: FAILED to compile NativeValuesService"; exit 1; }
 "$BOOT" "$OUT/NativeValuesService.mlir" -o "$OUT/NativeValuesService.node" > "$OUT/NativeValuesService-lower.log" 2>&1 \
     || { tail -20 "$OUT/NativeValuesService-lower.log"; echo "node-addon: FAILED to lower NativeValuesService"; exit 1; }
@@ -153,7 +160,7 @@ if ( cd "$EX/proj" \
      && { ulimit -s unlimited 2>/dev/null || ulimit -s "$(ulimit -H -s)" 2>/dev/null || true; } \
      && s=$(ulimit -s) && k=500000 \
      && { [ "$s" = unlimited ] || [ $((s / 10 * 9)) -ge $k ] || k=$((s / 10 * 9)); } \
-     && "$NODE" --stack-size=$k "$ROOT/compiler/bin/index.js" make src/Upcase.elm \
+     && "$NODE" --stack-size=$k "$ROOT/compiler/bin/index.js" make src/Upcase.elm $NATIVE_MODE \
           --output="$EX/upcase.mlir" ) > "$EX/build.log" 2>&1 \
    && "$BOOT" "$EX/upcase.mlir" -o "$EX/libupcase.so" >> "$EX/build.log" 2>&1 \
    && "${CXX:-c++}" -std=c++20 -O2 -Wall -Wextra -Werror -I"$ROOT/runtime/include" \
@@ -185,7 +192,7 @@ build_example() {   # build_example <Program> <host.cpp> <exe>: 0 when both buil
       && { ulimit -s unlimited 2>/dev/null || ulimit -s "$(ulimit -H -s)" 2>/dev/null || true; } \
       && s=$(ulimit -s) && k=500000 \
       && { [ "$s" = unlimited ] || [ $((s / 10 * 9)) -ge $k ] || k=$((s / 10 * 9)); } \
-      && "$NODE" --stack-size=$k "$ROOT/compiler/bin/index.js" make "src/$1.elm" --output="$EX/$1.mlir" ) \
+      && "$NODE" --stack-size=$k "$ROOT/compiler/bin/index.js" make "src/$1.elm" $NATIVE_MODE --output="$EX/$1.mlir" ) \
         > "$EX/$3-build.log" 2>&1 \
     && "$BOOT" "$EX/$1.mlir" -o "$EX/lib$3.so" >> "$EX/$3-build.log" 2>&1 \
     && "${CXX:-c++}" -std=c++20 -O2 -Wall -Wextra -Werror -I"$ROOT/runtime/include" \

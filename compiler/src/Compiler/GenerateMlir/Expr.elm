@@ -96,6 +96,7 @@ rebuilds the tuple after the case.
 import Array exposing (Array)
 import Compiler.Core.Annotation exposing (Region)
 import Compiler.Core.Name as Name
+import Compiler.Config as Config
 import Compiler.Core.TypeIds as TypeIds
 import Compiler.Elm.ModuleName as ModuleName
 import Compiler.Elm.Package as Pkg
@@ -111,6 +112,7 @@ import Compiler.GenerateMlir.Ops as Ops
 import Compiler.GenerateMlir.Patterns as Patterns
 import Compiler.GenerateMlir.Types as Types
 import Compiler.IR.DecisionTree.Test as Test
+import Compiler.IR.Kernel.Abi as KernelAbiTable
 import Compiler.IR.Kernel.Intrinsics as KernelIntrinsics
 import Compiler.IR.Mono as Mono
 import Compiler.IR.Mono.Closure as Closure
@@ -571,7 +573,7 @@ generateExpr ctx0 expr =
                         Nothing ->
                             crash ("Expr.generateExpr: MONO_001 record access of field " ++ fieldName ++ " not in the record's layout")
             in
-            generateRecordAccess ctx record fieldInfo.index fieldInfo.isUnboxed fieldType
+            generateRecordAccess ctx record fieldInfo.index (Ops.projectionLayout ctx (\_ -> Types.recordSlotKinds layout)) fieldInfo.isUnboxed fieldType
 
         Mono.MonoRecordUpdate record namedUpdates _ ->
             let
@@ -1358,7 +1360,12 @@ decides what op a call could become; this decides whether to use it, given the
 configuration and the SSA types of the operands.
 
 `StringLength`, `AppendString`, `AppendList` and `StringOrderCompare` are
-admitted when their configuration flag is on. `ValueEq` also needs both
+admitted when their configuration flag is on. The intrinsics that compile to
+span sequences (`spanIntrinsic`: JsArray's, String's slice, reverse, affixes,
+case, toInt and cons, and elm/parser's) also need `spanIntrinsics`.
+`AppendString` does not: while `spanIntrinsics` is off it is the plain
+`eco.string.append` (`Intrinsics.generateOperationOps`, H13).
+`ValueEq` also needs both
 operands to be an `!eco.value` already (`StringEq` needs only that), because the intrinsic path can unbox
 but not box, and an operand may arrive as a value aggregate; so does
 `CompositeCompare`, which has no flag. `ConstructList`
@@ -1390,30 +1397,101 @@ gateIntrinsic ctx intrinsic =
                 )
 
         KernelIntrinsics.Operation operation ->
-            case operation of
-                KernelIntrinsics.StringLength _ ->
-                    admitIf ctx.ecoConfig.stringLengthOp
+            if not ctx.ecoConfig.spanIntrinsics && spanIntrinsic operation then
+                Nothing
 
-                KernelIntrinsics.AppendString _ _ ->
-                    admitIf ctx.ecoConfig.appendSplit
+            else
+                case operation of
+                    KernelIntrinsics.StringLength _ ->
+                        admitIf ctx.ecoConfig.stringLengthOp
 
-                KernelIntrinsics.AppendList _ _ _ ->
-                    admitIf ctx.ecoConfig.appendSplit
+                    KernelIntrinsics.AppendString _ _ ->
+                        admitIf ctx.ecoConfig.appendSplit
 
-                KernelIntrinsics.StringOrderCompare _ _ _ ->
-                    admitIf ctx.ecoConfig.stringOrderIntrinsic
+                    KernelIntrinsics.AppendList _ _ _ ->
+                        admitIf ctx.ecoConfig.appendSplit
 
-                KernelIntrinsics.ValueEq _ ( _, lhsTy ) ( _, rhsTy ) ->
-                    admitIf (ctx.ecoConfig.valueEq && Types.isEcoValueType lhsTy && Types.isEcoValueType rhsTy)
+                    KernelIntrinsics.StringOrderCompare _ _ _ ->
+                        admitIf ctx.ecoConfig.stringOrderIntrinsic
 
-                KernelIntrinsics.StringEq _ ( _, lhsTy ) ( _, rhsTy ) ->
-                    admitIf (Types.isEcoValueType lhsTy && Types.isEcoValueType rhsTy)
+                    KernelIntrinsics.ValueEq _ ( _, lhsTy ) ( _, rhsTy ) ->
+                        admitIf (ctx.ecoConfig.valueEq && Types.isEcoValueType lhsTy && Types.isEcoValueType rhsTy)
 
-                KernelIntrinsics.CompositeCompare _ ( _, lhsTy ) ( _, rhsTy ) ->
-                    admitIf (Types.isEcoValueType lhsTy && Types.isEcoValueType rhsTy)
+                    KernelIntrinsics.StringEq _ ( _, lhsTy ) ( _, rhsTy ) ->
+                        admitIf (Types.isEcoValueType lhsTy && Types.isEcoValueType rhsTy)
 
-                _ ->
-                    Just intrinsic
+                    KernelIntrinsics.CompositeCompare _ ( _, lhsTy ) ( _, rhsTy ) ->
+                        admitIf (Types.isEcoValueType lhsTy && Types.isEcoValueType rhsTy)
+
+                    _ ->
+                        Just intrinsic
+
+
+{-| Whether `operation` compiles to a span sequence (`Compiler.GenerateMlir.ArraySpan`,
+`StringSpan`, `ParserSpan`), and so is admitted only under `spanIntrinsics`.
+`StringLength`, a single `eco.span.length` of a String, is left to
+`stringLengthOp`, and `AppendString`, which without spans is one
+`eco.string.append`, to `appendSplit`.
+-}
+spanIntrinsic : KernelIntrinsics.Operation a -> Bool
+spanIntrinsic operation =
+    case operation of
+        KernelIntrinsics.ArrayGet _ _ _ ->
+            True
+
+        KernelIntrinsics.ArraySet _ _ _ _ ->
+            True
+
+        KernelIntrinsics.ArrayLength _ ->
+            True
+
+        KernelIntrinsics.ArraySingleton _ _ ->
+            True
+
+        KernelIntrinsics.ArrayPush _ _ _ ->
+            True
+
+        KernelIntrinsics.ArraySlice _ _ _ _ ->
+            True
+
+        KernelIntrinsics.ArrayAppendN _ _ _ _ ->
+            True
+
+        KernelIntrinsics.StringSlice _ _ _ ->
+            True
+
+        KernelIntrinsics.StringReverse _ ->
+            True
+
+        KernelIntrinsics.StringAffix _ _ _ ->
+            True
+
+        KernelIntrinsics.StringCase _ _ ->
+            True
+
+        KernelIntrinsics.StringToInt _ ->
+            True
+
+        KernelIntrinsics.StringCons _ _ ->
+            True
+
+        KernelIntrinsics.ParserIsAsciiCode _ _ _ ->
+            True
+
+        KernelIntrinsics.ParserChompBase10 _ _ ->
+            True
+
+        KernelIntrinsics.ParserConsumeBase _ _ _ ->
+            True
+
+        KernelIntrinsics.ParserConsumeBase16 _ _ ->
+            True
+
+        KernelIntrinsics.ParserIsSubString _ _ _ _ _ ->
+            True
+
+        _ ->
+            False
 
 
 {-| The kernel home whose intrinsics a call of an elm/core global of module
@@ -1451,10 +1529,12 @@ For `ConstructList` the tail is boxed, and the head is boxed into a boxed slot
 or unboxed into a primitive one, before the `eco.construct.list`. An
 `Operation`'s operands are converted by `Intrinsics.unboxOperands`, which only
 unboxes, and its operations come from `Intrinsics.generateOperationOps`.
+`argTypes` are the Mono types of the call's arguments; a `ValueEq` records the
+first one on its `eco.value.eq` under `valueEqTypes` (`Intrinsics.withValueEqType`).
 
 -}
-generateIntrinsic : Ctx.Context -> List MlirOp -> KernelIntrinsics.Intrinsic ( String, MlirType ) -> ExprResult
-generateIntrinsic ctx argOps intrinsic =
+generateIntrinsic : Ctx.Context -> List MlirOp -> List Mono.MonoType -> KernelIntrinsics.Intrinsic ( String, MlirType ) -> ExprResult
+generateIntrinsic ctx argOps argTypes intrinsic =
     case intrinsic of
         KernelIntrinsics.ConstructList { headMlirType } ( headVar, headSsaTy ) ( tailVar, tailSsaTy ) ->
             let
@@ -1497,11 +1577,19 @@ generateIntrinsic ctx argOps intrinsic =
 
                 ( ctx3, operationOps ) =
                     Intrinsics.generateOperationOps ctx2 operands resVar
+
+                ( ctx4, typedOps ) =
+                    case ( operation, argTypes ) of
+                        ( KernelIntrinsics.ValueEq _ _ _, operandType :: _ ) ->
+                            Intrinsics.withValueEqType operandType ctx3 operationOps
+
+                        _ ->
+                            ( ctx3, operationOps )
             in
-            { ops = argOps ++ unboxOps ++ operationOps
+            { ops = argOps ++ unboxOps ++ typedOps
             , resultVar = resVar
             , resultType = Intrinsics.operationResultMlirType operation
-            , ctx = ctx3
+            , ctx = ctx4
             }
 
 
@@ -1643,6 +1731,63 @@ generically (`generateStagedFastDispatchCall`). Without a usable stamp:
 -}
 generateCall : Ctx.Context -> Mono.MonoExpr -> List Mono.MonoExpr -> Mono.MonoType -> Mono.CallInfo -> ExprResult
 generateCall ctx func args resultType callInfo =
+    case coercionKernelClosure func args of
+        Just closure ->
+            generateCoercionKernelCall ctx closure resultType
+
+        Nothing ->
+            generateCallByKind ctx func args resultType callInfo
+
+
+{-| The closure argument of a coercion kernel applied to it alone
+(`Compiler.IR.Kernel.Abi.coercionKernels`, MONO\_037's exception:
+`Elm.Kernel.HtmlAsJson.taggerFunction tagger`), else `Nothing`.
+-}
+coercionKernelClosure : Mono.MonoExpr -> List Mono.MonoExpr -> Maybe Mono.MonoExpr
+coercionKernelClosure func args =
+    case ( func, args ) of
+        ( Mono.MonoVarKernel _ _ home name _, [ closure ] ) ->
+            if KernelAbiTable.isCoercionKernel home name then
+                Just closure
+
+            else
+                Nothing
+
+        _ ->
+            Nothing
+
+
+{-| Generates a coercion kernel applied to its closure alone as that closure's
+value (plans/eco-0.3.0-elm-exp-issue-fixes.md F5): no kernel call and no
+partial application. The argument already is the Elm closure the call stands
+for, so only its Elm type changes (`Tagger` to `a -> msg`); in SSA both are
+`!eco.value`, and the value is coerced to the ABI of `resultType` in case the
+argument's generated type differs. Whoever applies the closure applies the real
+one, at its own parameter kinds.
+-}
+generateCoercionKernelCall : Ctx.Context -> Mono.MonoExpr -> Mono.MonoType -> ExprResult
+generateCoercionKernelCall ctx closure resultType =
+    let
+        res =
+            generateExpr ctx closure
+
+        expectedType =
+            Types.monoTypeToAbi resultType
+
+        ( coerceOps, finalVar, finalCtx ) =
+            coerceResultToType res.ctx res.resultVar res.resultType expectedType
+    in
+    { ops = res.ops ++ coerceOps
+    , resultVar = finalVar
+    , resultType = expectedType
+    , ctx = finalCtx
+    }
+
+
+{-| `generateCall` for every call but a coercion kernel's: by the call's kind.
+-}
+generateCallByKind : Ctx.Context -> Mono.MonoExpr -> List Mono.MonoExpr -> Mono.MonoType -> Mono.CallInfo -> ExprResult
+generateCallByKind ctx func args resultType callInfo =
     case callInfo.callKind of
         Mono.CallGenericApply ->
             case fastDispatchStamp callInfo args of
@@ -2902,17 +3047,22 @@ call with the bytes as its second argument.
             (MonoCall (MonoVarKernel "Bytes" "decode") [ _, bytesExpr ] ...))
 
 Unlike encoder fusion, this is attempted whatever the configuration's
-`bytesFusion` flag says.
+`bytesFusion.enabled` flag says; it is not attempted while `bytesFusion.decode`
+is off (the let is then compiled normally, and the decode stays a kernel call).
 
 -}
 tryInlinedDecodeFusion : Ctx.Context -> Mono.MonoDef -> Mono.MonoExpr -> Maybe ExprResult
 tryInlinedDecodeFusion ctx def body =
-    case def of
-        Mono.MonoDef defName decoderExpr ->
-            tryDecodeFusionWithBindings ctx [ ( defName, decoderExpr ) ] body
+    if not ctx.ecoConfig.bytesFusion.decode then
+        Nothing
 
-        Mono.MonoTailDef _ _ _ ->
-            Nothing
+    else
+        case def of
+            Mono.MonoDef defName decoderExpr ->
+                tryDecodeFusionWithBindings ctx [ ( defName, decoderExpr ) ] body
+
+            Mono.MonoTailDef _ _ _ ->
+                Nothing
 
 
 {-| Produces the callback bytes fusion uses to compile an ordinary expression
@@ -3202,11 +3352,16 @@ resolveDecoderByName registry decoderExprs targetName bindings =
 
 {-| Returns `expr` reified as a decoder, if it can be. Reification can see
 through a variable to a decoder expression recorded in the context's
-`decoderExprs`.
+`decoderExprs`. While `bytesFusion.decode` is off nothing is reified, so the
+saturated `Bytes.decode` calls that use this stay kernel calls.
 -}
 resolveDecoderNode : Ctx.Context -> Mono.MonoExpr -> Maybe BFReify.DecoderNode
 resolveDecoderNode ctx expr =
-    BFReify.reifyDecoder ctx.registry ctx.decoderExprs expr
+    if ctx.ecoConfig.bytesFusion.decode then
+        BFReify.reifyDecoder ctx.registry ctx.decoderExprs expr
+
+    else
+        Nothing
 
 
 {-| Generates each of `bindings` in order and maps its name to the value, so
@@ -3787,6 +3942,10 @@ emitPsplitSlotArg ctx plan parg =
                 ( varName, varTy ) =
                     Ctx.lookupVar ctx v
 
+                -- The split value's slots are all of its slots (JVM_CGEN_009).
+                kinds =
+                    Ops.projectionLayout ctx (\_ -> List.map Types.mlirTypeToKind plan.slotTypes)
+
                 ( opsRev, pairsRev, ctxOut ) =
                     List.foldl
                         (\( idx, slotTy ) ( oa, pa, ca ) ->
@@ -3798,13 +3957,13 @@ emitPsplitSlotArg ctx plan parg =
                                     case plan.spec of
                                         Ctx.SplitTuple layout ->
                                             if Mono.tupleArity layout.elements == 2 then
-                                                Ops.ecoProjectTuple2Agg ca1 pv idx slotTy ( varName, varTy )
+                                                Ops.ecoProjectTuple2Agg ca1 pv idx kinds slotTy ( varName, varTy )
 
                                             else
-                                                Ops.ecoProjectTuple3Agg ca1 pv idx slotTy ( varName, varTy )
+                                                Ops.ecoProjectTuple3Agg ca1 pv idx kinds slotTy ( varName, varTy )
 
                                         Ctx.SplitCtor _ ->
-                                            Ops.ecoProjectCustomAgg ca1 pv idx slotTy ( varName, varTy )
+                                            Ops.ecoProjectCustomAgg ca1 pv idx kinds slotTy ( varName, varTy )
                             in
                             ( projOp :: oa, ( pv, slotTy ) :: pa, ca2 )
                         )
@@ -4122,7 +4281,8 @@ generateSaturatedCallPlain ctx kind func args resultType callInfo =
                                     Ctx.freshVar ctx1b
 
                                 ( ctx1d, projectOp ) =
-                                    Ops.ecoProjectCustom ctx1c innerVar 0 Types.ecoValue (Tuple.first decoderVar)
+                                    -- A Decoder is one boxed field (JVM_CGEN_009).
+                                    Ops.ecoProjectCustom ctx1c innerVar 0 (Ops.projectionLayout ctx1c (\_ -> [ 0 ])) Types.ecoValue (Tuple.first decoderVar)
 
                                 kernelArgPairs : List ( String, MlirType )
                                 kernelArgPairs =
@@ -4163,7 +4323,7 @@ generateSaturatedCallPlain ctx kind func args resultType callInfo =
                             in
                             case maybeIntrinsic of
                                 Just intrinsic ->
-                                    generateIntrinsic ctx1 argOps intrinsic
+                                    generateIntrinsic ctx1 argOps argTypes intrinsic
 
                                 Nothing ->
                                     let
@@ -4206,7 +4366,7 @@ generateSaturatedCallPlain ctx kind func args resultType callInfo =
                 genericKernelCall () =
                     case admittedIntrinsic ctx1 home name argTypes argsWithTypes resultType of
                         Just intrinsic ->
-                            generateIntrinsic ctx1 argOps intrinsic
+                            generateIntrinsic ctx1 argOps argTypes intrinsic
 
                         Nothing ->
                             let
@@ -6528,14 +6688,15 @@ generateRecordCreate ctx fields layout recordType =
 
 
 {-| Generates a read of the field at layout position `index` of `record`,
-whose value is of the ABI type of `fieldType`. The layout stores a field
+whose value is of the ABI type of `fieldType`; `kinds` is the record's slot
+kinds, the projection's `layout` (`Ops.projectionLayout`, JVM\_CGEN\_009). The layout stores a field
 unboxed exactly when its type is Int, Float or Char, the types whose ABI is a
 primitive, so a field stored boxed is read as `!eco.value`; one whose
 `fieldType` has a primitive ABI is a layout disagreement (MONO\_029) and
 crashes the compile.
 -}
-generateRecordAccess : Ctx.Context -> Mono.MonoExpr -> Int -> Bool -> Mono.MonoType -> ExprResult
-generateRecordAccess ctx record index isUnboxed fieldType =
+generateRecordAccess : Ctx.Context -> Mono.MonoExpr -> Int -> List Int -> Bool -> Mono.MonoType -> ExprResult
+generateRecordAccess ctx record index kinds isUnboxed fieldType =
     let
         recordResult : ExprResult
         recordResult =
@@ -6550,7 +6711,7 @@ generateRecordAccess ctx record index isUnboxed fieldType =
     if isUnboxed then
         let
             ( ctx2, projectOp ) =
-                Ops.ecoProjectRecord ctx1 projectVar index fieldMlirType recordResult.resultVar
+                Ops.ecoProjectRecord ctx1 projectVar index kinds fieldMlirType recordResult.resultVar
         in
         { ops = recordResult.ops ++ [ projectOp ]
         , resultVar = projectVar
@@ -6561,7 +6722,7 @@ generateRecordAccess ctx record index isUnboxed fieldType =
     else if Types.isEcoValueType fieldMlirType then
         let
             ( ctx2, projectOp ) =
-                Ops.ecoProjectRecord ctx1 projectVar index Types.ecoValue recordResult.resultVar
+                Ops.ecoProjectRecord ctx1 projectVar index kinds Types.ecoValue recordResult.resultVar
         in
         { ops = recordResult.ops ++ [ projectOp ]
         , resultVar = projectVar
@@ -6588,6 +6749,10 @@ generateRecordUpdate ctx record updates layout =
         updateArr : Array (Maybe Mono.MonoExpr)
         updateArr =
             pairsToSparseArray updates
+
+        -- The layout of the old record, on each projection of a field kept (JVM_CGEN_009).
+        kinds =
+            Ops.projectionLayout ctx (\_ -> Types.recordSlotKinds layout)
 
         ( fieldVarsAndTypesReversed, allOpsReversed, finalCtx ) =
             List.foldl
@@ -6620,7 +6785,7 @@ generateRecordUpdate ctx record updates layout =
                                     Ctx.freshVar accCtx
 
                                 ( ctxProj2, projectOp ) =
-                                    Ops.ecoProjectRecord ctxProj1 projectVar fieldInfo.index storageType recordResult.resultVar
+                                    Ops.ecoProjectRecord ctxProj1 projectVar fieldInfo.index kinds storageType recordResult.resultVar
                             in
                             ( ( projectVar, storageType ) :: accVarsTypes
                             , projectOp :: accOps
@@ -6864,6 +7029,10 @@ emitSpineYield ctx finalVar resultTy =
                     slotTys =
                         Mono.tupleToList (Types.tupleSlotTypes layout)
 
+                    -- JVM_CGEN_009
+                    kinds =
+                        Ops.projectionLayout ctx (\_ -> List.map Types.mlirTypeToKind slotTys)
+
                     ( projOpsRev, pairsRev, ctxA ) =
                         List.foldl
                             (\( idx, slotTy ) ( opsAcc, pairsAcc, ctxAcc ) ->
@@ -6873,10 +7042,10 @@ emitSpineYield ctx finalVar resultTy =
 
                                     ( ctxP, projOp ) =
                                         if Mono.tupleArity layout.elements == 2 then
-                                            Ops.ecoProjectTuple2Agg ctxF pv idx slotTy ( finalVar, resultTy )
+                                            Ops.ecoProjectTuple2Agg ctxF pv idx kinds slotTy ( finalVar, resultTy )
 
                                         else
-                                            Ops.ecoProjectTuple3Agg ctxF pv idx slotTy ( finalVar, resultTy )
+                                            Ops.ecoProjectTuple3Agg ctxF pv idx kinds slotTy ( finalVar, resultTy )
                                 in
                                 ( projOp :: opsAcc, ( pv, slotTy ) :: pairsAcc, ctxP )
                             )
@@ -8589,7 +8758,9 @@ its captures are projected out of the closure here, once; without one the
 expansion applies the closure. `elem_kind` and `result_kind` are the slot kinds
 of the element read and of the callback's result, those of their ABI types.
 
-Nothing is emitted while `arrayTemplates` is off, or when the callback's type
+Nothing is emitted for JsArray while `arrayTemplates` is off, for String and
+elm/parser while `Config.stringTemplatesOn` is off (by default it follows
+`spanIntrinsics`), or when the callback's type
 does not take the kernel's number of arguments in its stages.
 -}
 generateArrayTemplate : Ctx.Context -> List MlirOp -> String -> String -> List Mono.MonoExpr -> List ( String, MlirType ) -> Mono.MonoType -> Mono.CallInfo -> Maybe ExprResult
@@ -8664,7 +8835,7 @@ generateArrayTemplate ctx argOps home name args argsWithTypes resultType callInf
                     _ ->
                         Nothing
 
-            else if home == "String" then
+            else if home == "String" && Config.stringTemplatesOn ctx.ecoConfig then
                 case ( name, pairs ) of
                     ( "foldl", [ cb, acc, str ] ) ->
                         string "eco.string.foldl" cb [ accOf acc, ( str, Nothing ) ] 2 FromCallback
@@ -8718,7 +8889,7 @@ generateArrayTemplate ctx argOps home name args argsWithTypes resultType callInf
                     _ ->
                         Nothing
 
-            else if home == "Parser" then
+            else if home == "Parser" && Config.stringTemplatesOn ctx.ecoConfig then
                 case ( name, pairs ) of
                     ( "isSubChar", [ cb, offset, str ] ) ->
                         string "eco.parser.is_sub_char" cb [ ( offset, Just Mono.MInt ), ( str, Nothing ) ] 1 RawInt

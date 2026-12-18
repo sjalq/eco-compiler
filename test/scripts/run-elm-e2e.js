@@ -17,7 +17,8 @@
 // Projects (default: all, in this order; projectSpecs below) — the E2E projects that use only
 // stock elm/* packages (not elm-http, which needs eco/kernel, nor eco-system / eco-kernel):
 //   elm, elm-core, elm-bytes, elm-json, elm-parser, elm-regex, elm-time, elm-url, elm-html,
-//   elm-compile-errors
+//   elm-compile-errors, eco's own valid-Elm suites (eco-mlir, eco-elm, eco-elm-*), and
+//   elm-explorations (the elm-explorations/* packages; their expected output is recorded here)
 //   elm-conformance  as in run-js-e2e.js: compiled programs get the mode guard (patchModeGuard),
 //                    and a skip directive is a failure there.
 // test/eco-divergence, whose programs behave differently under eco and Elm, is not run here.
@@ -40,7 +41,7 @@
 //   `elm make` rejects it and its CHECK lines match the compiler's output. It needs no `main`.
 //   4. `-- LINUX-ONLY:` as in run-js-e2e.js. There is no other skip: a test whose behaviour
 //      differs between eco and Elm belongs in test/eco-divergence, which this runner does not run.
-//      `-- LINUX-ONLY:` as in run-js-e2e.js; `-- XFAIL-NATIVE:` and `-- SKIP-AOT:` are ignored.
+//      `-- LINUX-ONLY:` as in run-js-e2e.js; `-- XFAIL-NATIVE:`, `-- SKIP-AOT:` and `-- SKIP-JVM:` are ignored.
 //   --record <TestName> runs one test without checking it and prints each non-empty output
 //   line as `-- CHECK: <line>`; it fails if the run fails or prints non-ASCII.
 // Each test's output is kept in .../out/<Name>.log. Each project prints
@@ -151,7 +152,8 @@ function extractCheckPatterns(content) {
             const wordEnd = ws < 0 ? -1 : base + ws;
             if (colon >= 0 && (wordEnd < 0 || colon < wordEnd)) {
                 const word = line.slice(base + 1, colon);
-                if (!word.startsWith('MLIR')) {
+                // `-- CHECK-MODE:` is a harness directive, not a CHECK (CheckPatterns.hpp).
+                if (!word.startsWith('MLIR') && word !== 'MODE') {
                     throw new Error('unsupported CHECK variant in test file: ' + line.slice(pos, colon + 1) +
                         ' (supported: CHECK, CHECK-NOT, CHECK-DAG, CHECK-SAME, CHECK-NEXT, CHECK-LABEL)');
                 }
@@ -423,7 +425,9 @@ function projectSpecs(repo) {
     const plain = ['elm', 'elm-core', 'elm-bytes', 'elm-json', 'elm-parser', 'elm-regex', 'elm-time',
         'elm-url', 'elm-html', 'elm-compile-errors',
         // eco's own tests: valid Elm, so stock Elm must run them too (CHECK-MLIR lines are skipped).
-        'eco-mlir', 'eco-elm', 'eco-elm-bytes', 'eco-elm-core', 'eco-elm-json', 'eco-elm-regex', 'eco-elm-conformance'];
+        'eco-mlir', 'eco-elm', 'eco-elm-bytes', 'eco-elm-core', 'eco-elm-json', 'eco-elm-regex', 'eco-elm-conformance',
+        // The elm-explorations packages (registry packages, downloaded into this runner's ELM_HOME).
+        'elm-explorations'];
     return plain.map((name) => ({ name, dir: path.join(repo, 'test', name), modeGuard: false, allowSkip: true }))
         .concat([{ name: 'elm-conformance', dir: path.join(repo, 'test', 'elm-conformance'),
             modeGuard: true, allowSkip: false,

@@ -48,7 +48,7 @@ BENCH_DIR = REPO / "examples/benchmarks"
 BENCH_BIN = BENCH_DIR / "build/bench-sweep"
 STAGE1 = REPO / "compiler/bin/index.js"
 ECO_BOOT_NATIVE = REPO / "build/runtime/src/codegen/eco-boot-native"
-SYSTEM_PACKAGE = REPO / "system-kernel-cpp"
+SYSTEM_PACKAGE = REPO / "system-kernel"
 
 # heap-profile.py's helpers: TSV writing, results folders, local config, medians.
 _spec = importlib.util.spec_from_file_location("heap_profile", REPO / "heap-profile.py")
@@ -161,7 +161,7 @@ def build(force: bool) -> None:
     BENCH_BIN.parent.mkdir(parents=True, exist_ok=True)
     mlir = BENCH_BIN.with_suffix(".mlir")
     subprocess.run(["node", "--stack-size=65536", "--max-old-space-size=12288", str(STAGE1),
-                    "make", "src/Bench.elm", f"--output={mlir}",
+                    "make", "src/Bench.elm", "--optimize", f"--output={mlir}",
                     f"--local-package=eco/system={SYSTEM_PACKAGE}"],
                    cwd=BENCH_DIR, check=True)
     subprocess.run([str(ECO_BOOT_NATIVE), str(mlir), "-o", str(BENCH_BIN),

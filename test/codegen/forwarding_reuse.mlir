@@ -1,29 +1,25 @@
 // RUN: env ECO_ALLOC_HOIST=0 %ecoc %s -emit=llvm 2>&1 | %FileCheck %s
 // RUN: %ecoc %s -emit=jit 2>&1 | %FileCheck %s --check-prefix=JIT
 //
-// Different fields of one object share a forwarding check. Another
-// object, an explicit collection, or even an inline allocation whose
-// slow path can collect must get its own check.
-
+// HEAP_030 resolves directly. GC-capable calls must still get a
+// statepoint, including guards inserted by capacity hoisting.
 // CHECK-LABEL: define {{.*}} @fields(
-// CHECK: call {{.*}}@eco_follow_forward(
-// CHECK: %eco.base = phi
-// CHECK: getelementptr {{.*}} %eco.base,
-// CHECK: getelementptr {{.*}} %eco.base,
+// CHECK-NOT: call {{.*}}@eco_follow_forward(
+// CHECK: getelementptr
+// CHECK: getelementptr
 // CHECK: ret i64
 // CHECK-LABEL: define {{.*}} @different(
-// CHECK: call {{.*}}@eco_follow_forward(
-// CHECK: call {{.*}}@eco_follow_forward(
+// CHECK-NOT: call {{.*}}@eco_follow_forward(
 // CHECK: ret i64
 // CHECK-LABEL: define {{.*}} @across_gc(
-// CHECK: call {{.*}}@eco_follow_forward(
+// CHECK-NOT: call {{.*}}@eco_follow_forward(
 // CHECK: gc.statepoint{{.*}}@eco_minor_gc
-// CHECK: call {{.*}}@eco_follow_forward(
+// CHECK-NOT: call {{.*}}@eco_follow_forward(
 // CHECK: ret i64
 // CHECK-LABEL: define {{.*}} @across_alloc(
-// CHECK: call {{.*}}@eco_follow_forward(
+// CHECK-NOT: call {{.*}}@eco_follow_forward(
 // CHECK: gc.statepoint{{.*}}@eco_alloc_inline_slow
-// CHECK: call {{.*}}@eco_follow_forward(
+// CHECK-NOT: call {{.*}}@eco_follow_forward(
 // CHECK: ret
 // JIT: [eco.dbg] 42
 // JIT: [eco.dbg] 42

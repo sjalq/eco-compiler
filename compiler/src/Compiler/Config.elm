@@ -1,7 +1,8 @@
 module Compiler.Config exposing
     ( EcoConfig, InlineConfig, BytesFusionConfig, LogicalTypesConfig
     , NativeConfig, ParallelOpt(..), defaultNative, parallelOptFromString, parallelOptToString
-    , default, decoder, hash, clamp
+    , default, devDefaults, decoder, decoderWith, hash, clamp, stringTemplatesOn
+    , ProfileSetting, jvmProfile, forJvm
     , InlineName, parseInlineName
     , ReprConfig, defaultRepr
     , BorrowConfig, BorrowReify(..), CafHoistConfig, CafMemoConfig, CseConfig, GcConfig, ListConfig, LssConfig, LssStampConfig, MonoConfig, MonoEngine(..), SpecLimits, defaultLimits, defaultLss, monoEngineFromString
@@ -50,7 +51,8 @@ order swap their values and still compile.
 
 @docs EcoConfig, InlineConfig, BytesFusionConfig, LogicalTypesConfig
 @docs NativeConfig, ParallelOpt, defaultNative, parallelOptFromString, parallelOptToString
-@docs default, decoder, hash, clamp
+@docs default, devDefaults, decoder, decoderWith, hash, clamp, stringTemplatesOn
+@docs ProfileSetting, jvmProfile, forJvm
 @docs InlineName, parseInlineName
 @docs ReprConfig, defaultRepr
 @docs BorrowConfig, BorrowReify, CafHoistConfig, CafMemoConfig, CseConfig, GcConfig, ListConfig, LssConfig, LssStampConfig, MonoConfig, MonoEngine, SpecLimits, defaultLimits, defaultLss, monoEngineFromString
@@ -85,10 +87,49 @@ length, string or list append, string ordering comparisons, structural equality
 of two boxed values, and eco/system's value hash (`eco.hash`). `valueEq` also
 applies to the tests of string-literal patterns.
 
+`valueEqTypes` gives every `eco.value.eq` a `type_id` attribute: the type
+table id (`Ctx.getOrCreateTypeIdForMonoType`, the ids `eco.dbg`'s
+`arg_type_ids` use) of the Mono type both operands have, so that a back end
+can compare by type (plans/jvm-phase5-09, H14 stage 2). The native lowering
+ignores it. Off in `default`, so default MLIR is unchanged; it has the token
+`veqty=1` only when on, so the default's `hash` is unchanged.
+
 `arrayTemplates` emits a saturated call of a JsArray kernel that calls back into
 Elm (`map`, `indexedMap`, `initialize`, `foldl`, `foldr`) as that kernel's
 callback op (`eco.array.map`, ...), which compiled code expands into a loop over
 the array instead of calling the kernel (plans/eco-span-03-jsarray.md).
+
+`spanIntrinsics` lets the kernel calls that compile to span sequences
+(`eco.span.*` with `eco.string.shape`, `width`, `utf8_enabled`, `rest_view`
+and `reverse`) be compiled that way: JsArray's `unsafeGet`, `unsafeSet`,
+`length`, `singleton`, `push`, `slice` and `appendN` (plans/eco-span-03-jsarray.md),
+String's `slice`, `reverse`, `startsWith`, `endsWith`, `toUpper`, `toLower`,
+`toInt`, `cons` and `++` (plans/eco-span-04-string.md, plans/eco-span-06), and
+elm/parser's span intrinsics; and it lets String's `foldl`, `foldr`, `any`, `all`,
+`map` and `filter` and elm/parser's `isSubChar` be emitted as their span
+template ops (`eco.string.foldl`, ...). Off, each stays an ordinary kernel call,
+for a back end without spans (plans/jvm-backend-02-profile-and-corpus.md).
+`String.length` is not affected: its op, `eco.span.length` of a String, is
+governed by `stringLengthOp`. While it is off, String `++` is the plain
+`eco.string.append` op (H13) rather than its span sequence. On in `default`;
+it has the token `span=0` only when off, so the default's `hash` is unchanged.
+
+`stringTemplates` decides on its own whether String's `foldl`, `foldr`, `any`,
+`all`, `map` and `filter` and elm/parser's `isSubChar` are emitted as their
+template ops, which contain no span sequence (plans/jvm-phase5-05, H12):
+`Just` its value when the file sets the key, and `Nothing`, the default,
+to follow `spanIntrinsics`, so that a configuration that does not name it
+emits exactly what it did before the switch existed. `stringTemplatesOn` is
+its effective value. It has a token only when that differs from
+`spanIntrinsics`: `stmpl=1` or `stmpl=0`.
+
+`projectionLayouts` gives every `eco.project.record`, `eco.project.custom`,
+`eco.project.tuple2` and `eco.project.tuple3` a `layout` attribute: the slot
+kinds of the object read, in slot order, as the `slot_kinds` of the construct
+op that builds such an object (plans/jvm-phase3-01-layout-attribute.md, F6).
+The JVM backend keys its per-layout classes by it; the native lowering ignores
+it. Off in `default`, so default MLIR is unchanged; it has the token `playout=1`
+only when on, so the default's `hash` is unchanged (JVM\_CGEN\_009).
 
 `stringTinySliceLimit` is the length, in UTF-16 units, up to which a compiled
 `String.slice` (plans/eco-span-04-string.md) copies its range rather than sharing
@@ -131,7 +172,11 @@ type alias EcoConfig =
     , appendSplit : Bool
     , stringOrderIntrinsic : Bool
     , valueEq : Bool
+    , valueEqTypes : Bool
     , arrayTemplates : Bool
+    , spanIntrinsics : Bool
+    , stringTemplates : Maybe Bool
+    , projectionLayouts : Bool
     , stringTinySliceLimit : Int
     , hashIntrinsic : Bool
     , hashedSpine : Bool
@@ -528,9 +573,18 @@ encoder passed to an `elm/bytes` encode call into fused code.
 `enabled` gates encoder fusion only: decoder fusion is attempted whatever it
 says. It has a token in `hash`.
 
+`decode` gates decoder fusion, which compiles the decoder passed to an
+`elm/bytes` decode call into span code (`eco.span.*`, `eco.string.utf8_decode`).
+Off, the call stays an ordinary `Elm_Kernel_Bytes_decode` kernel call, for a back
+end without spans (plans/jvm-phase2-01-lowering-and-compiler.md, item 2). On in
+`default`; it has the token `bfd=0` only when off, so the default's `hash` is
+unchanged.
+
 -}
 type alias BytesFusionConfig =
-    { enabled : Bool }
+    { enabled : Bool
+    , decode : Bool
+    }
 
 
 {-| The settings of CAF memoization and of the passes around it. A _CAF_ is a
@@ -538,15 +592,19 @@ top-level value that takes no arguments.
 
 With `enabled`, on by default, a CAF that qualifies caches its value in a
 global slot, so that later references reuse it; which CAFs qualify is decided
-by `Compiler.GenerateMlir.Functions`. `dedupe` merges structurally identical
-nullary specializations into one. `hoist` holds the settings of CAF hoisting.
-`census` prints a census of CAF opportunities on stderr.
+by `Compiler.GenerateMlir.Functions`. `scalars`, on by default, extends it to a
+CAF of type `Int`, `Float` or `Char` whose body makes a call (CGEN_068); it has
+no effect without `enabled`. `dedupe` merges structurally identical nullary
+specializations into one. `hoist` holds the settings of CAF hoisting. `census`
+prints a census of CAF opportunities on stderr.
 
-`enabled` and `dedupe` each have a token in `hash` when on; `census` has none.
+`enabled` and `dedupe` each have a token in `hash` when on, and `scalars` one
+when it is on together with `enabled`; `census` has none.
 
 -}
 type alias CafMemoConfig =
     { enabled : Bool
+    , scalars : Bool
     , census : Bool
     , dedupe : Bool
     , hoist : CafHoistConfig
@@ -558,12 +616,17 @@ closed expressions out of function bodies into new nullary specializations.
 
 `minNodes` is the size, in nodes, below which an expression is not hoisted, and
 `maxHoists` caps the specializations hoisting creates. `enabled` is off by
-default. When it is on, `hash` gets `cafh=1`, and a token for each of the two
-limits that differs from `default`.
+default. `constData`, on by default in optimized mode and off in dev mode
+(`devDefaults`), hoists only closed constant data (lists, tuples, records and
+constructors of literals) when `enabled` is off: the pass's data-only mode,
+which moves no computation. When `enabled` is on, `hash` gets `cafh=1`; when only
+`constData` is, `cafhD=1`; either way, a token for each of the two limits that
+differs from `default`.
 
 -}
 type alias CafHoistConfig =
     { enabled : Bool
+    , constData : Bool
     , minNodes : Int
     , maxHoists : Int
     }
@@ -711,9 +774,9 @@ default =
     , callPurityAttrs = True
     , cse = { enabled = False, report = False, minCost = 5, maxPerDef = 64, hashMerge = True }
     , gc = { preLink = True, report = False }
-    , bytesFusion = { enabled = True }
+    , bytesFusion = { enabled = True, decode = True }
     , logicalTypes = { customMaxFields = 8 }
-    , cafMemo = { enabled = True, census = False, dedupe = False, hoist = { enabled = False, minNodes = 3, maxHoists = 8192 } }
+    , cafMemo = { enabled = True, scalars = True, census = False, dedupe = False, hoist = { enabled = False, constData = True, minNodes = 3, maxHoists = 8192 } }
     , mono = { engine = EngineSolver, diffDump = False, validate = False, stagingReport = False, lss = defaultLss, limits = defaultLimits }
     , borrow = { enabled = False, reify = ROff, report = False, validate = False }
     , list = { chunks = True, consIntrinsic = True, report = False }
@@ -727,7 +790,11 @@ default =
     , appendSplit = True
     , stringOrderIntrinsic = True
     , valueEq = True
+    , valueEqTypes = False
     , arrayTemplates = True
+    , spanIntrinsics = True
+    , stringTemplates = Nothing
+    , projectionLayouts = False
     , stringTinySliceLimit = 128
     , hashIntrinsic = True
     , hashedSpine = True
@@ -738,6 +805,170 @@ default =
     , repr = defaultRepr
     , native = defaultNative
     }
+
+
+{-| The settings dev mode starts from: `eco make` building native code or MLIR
+without `--optimize`. Dev mode picks, for each setting it changes, the value
+that compiles fastest while keeping the program's behaviour; optimized mode
+starts from `default`. The file, the environment and the command line then
+override either mode's defaults setting by setting (`decoderWith`).
+
+It is `default` with these settings changed, each added on its own
+(plans/dev-and-optimized-modes.md, phase 3):
+
+  - `native.optLevel` is 0: LLVM runs no IR optimization pipeline and generates
+    code at its fastest level (PR 44's aim, made as a mode default).
+  - `mono.lss.enabled`, `inline.etaExpand`, `bytesFusion.enabled`,
+    `aggPromote`, `ctorInline`, `sretResults`, `psplitParams` and `sretFresh`
+    are off: the front-end passes that only make the program run faster
+    (PR 55's aim, made as mode defaults). `inline.postMono` stays on.
+
+Of these, `mono.lss.enabled`, `inline.etaExpand` and `bytesFusion.enabled` put
+a token in `hash`, so the two modes have different cache keys; each mode has
+its own cache folder, so switching between them recompiles nothing. None of
+the passes runs while a module or a package is compiled, so package artifacts
+are the same in both modes.
+
+-}
+devDefaults : EcoConfig
+devDefaults =
+    let
+        mono : MonoConfig
+        mono =
+            default.mono
+
+        lss : LssConfig
+        lss =
+            mono.lss
+
+        inline : InlineConfig
+        inline =
+            default.inline
+
+        bytesFusion : BytesFusionConfig
+        bytesFusion =
+            default.bytesFusion
+
+        cafMemo : CafMemoConfig
+        cafMemo =
+            default.cafMemo
+
+        hoist : CafHoistConfig
+        hoist =
+            cafMemo.hoist
+    in
+    { default
+        | native = { defaultNative | optLevel = 0 }
+        , cafMemo = { cafMemo | hoist = { hoist | constData = False } }
+        , mono = { mono | lss = { lss | enabled = False } }
+        , inline = { inline | etaExpand = False }
+        , bytesFusion = { bytesFusion | enabled = False }
+        , aggPromote = False
+        , ctorInline = False
+        , sretResults = False
+        , psplitParams = False
+        , sretFresh = False
+    }
+
+
+{-| Whether String's and elm/parser's callback calls are emitted as their
+template ops: `stringTemplates` when the configuration sets it, and
+`spanIntrinsics` otherwise.
+-}
+stringTemplatesOn : EcoConfig -> Bool
+stringTemplatesOn cfg =
+    Maybe.withDefault cfg.spanIntrinsics cfg.stringTemplates
+
+
+{-| One setting a build profile forces: its `eco-config.json` key as a dotted
+path (`"repr.taggedUnions"`), the value it is forced to, and how to read and
+set it on an `EcoConfig`.
+-}
+type alias ProfileSetting =
+    { key : String
+    , value : Bool
+    , get : EcoConfig -> Bool
+    , set : Bool -> EcoConfig -> EcoConfig
+    }
+
+
+{-| The JVM profile (E11, JVM_PROFILE_001): the settings `eco make
+--output=x.jar` forces, after the file, the environment and the command line,
+before `hash`. Each turns off a rewrite whose ops the JVM lowering does not
+implement (eco-jvmc names the switch when one gets through, JVM_CGEN_003), or,
+for `list.chunks`, keeps the List templates that give `List.map` its native
+callback order (JVM_LIST_001), or, for `projectionLayouts`, turns on the
+`layout` of every projection, which the JVM's per-layout classes are keyed by
+(JVM_CGEN_009), or, for `hashIntrinsic`, `hashedSpine` and `arrayTemplates`,
+keeps on the hash ops and JsArray callback ops the JVM lowering implements since
+phase 5 (plans/jvm-phase5-05-compiler-switches.md, H16), or, for
+`stringTemplates`, turns on the String and elm/parser callback ops the JVM
+lowers since phase 5 while `spanIntrinsics` stays off, or, for `valueEqTypes`,
+records the operand type on `eco.value.eq` so that the JVM lowering generates a
+per-type equality method, so that a jar build always gets them. Every other setting stays the user's.
+
+`test/jvm/eco-jvm-profile.json`, which the JVM test corpus is compiled with,
+sets exactly these keys to these values; `Compiler.ConfigJvmProfileTest` and
+`test/scripts/jar-output.test.js` check that.
+
+-}
+jvmProfile : List ProfileSetting
+jvmProfile =
+    let
+        repr key value get set =
+            ProfileSetting ("repr." ++ key) value (\c -> get c.repr) (\b c -> { c | repr = set b c.repr })
+    in
+    [ repr "eraseWrappers" False .eraseWrappers (\b r -> { r | eraseWrappers = b })
+    , repr "eraseUnboxed" False .eraseUnboxed (\b r -> { r | eraseUnboxed = b })
+    , repr "nullableMaybe" False .nullableMaybe (\b r -> { r | nullableMaybe = b })
+    , repr "nullableUser" False .nullableUser (\b r -> { r | nullableUser = b })
+    , repr "taggedUnions" False .taggedUnions (\b r -> { r | taggedUnions = b })
+    , repr "sretCtors" False .sretCtors (\b r -> { r | sretCtors = b })
+    , ProfileSetting "aggPromote" False .aggPromote (\b c -> { c | aggPromote = b })
+    , ProfileSetting "sretResults" False .sretResults (\b c -> { c | sretResults = b })
+    , ProfileSetting "sretFresh" False .sretFresh (\b c -> { c | sretFresh = b })
+    , ProfileSetting "sretTailFuncs" False .sretTailFuncs (\b c -> { c | sretTailFuncs = b })
+    , ProfileSetting "psplitParams" False .psplitParams (\b c -> { c | psplitParams = b })
+    , ProfileSetting "hashIntrinsic" True .hashIntrinsic (\b c -> { c | hashIntrinsic = b })
+    , ProfileSetting "hashedSpine" True .hashedSpine (\b c -> { c | hashedSpine = b })
+    , ProfileSetting "list.chunks" True (\c -> c.list.chunks) (\b c -> { c | list = setChunks b c.list })
+    , ProfileSetting "bytesFusion.enabled" True (\c -> c.bytesFusion.enabled) (\b c -> { c | bytesFusion = setFusionEnabled b c.bytesFusion })
+    , ProfileSetting "bytesFusion.decode" False (\c -> c.bytesFusion.decode) (\b c -> { c | bytesFusion = setFusionDecode b c.bytesFusion })
+    , ProfileSetting "kernelGcLeaf" False .kernelGcLeaf (\b c -> { c | kernelGcLeaf = b })
+    , ProfileSetting "arrayTemplates" True .arrayTemplates (\b c -> { c | arrayTemplates = b })
+    , ProfileSetting "spanIntrinsics" False .spanIntrinsics (\b c -> { c | spanIntrinsics = b })
+    , ProfileSetting "stringTemplates" True stringTemplatesOn (\b c -> { c | stringTemplates = Just b })
+    , ProfileSetting "valueEqTypes" True .valueEqTypes (\b c -> { c | valueEqTypes = b })
+    , ProfileSetting "projectionLayouts" True .projectionLayouts (\b c -> { c | projectionLayouts = b })
+    ]
+
+
+{-| `cfg` with every `jvmProfile` setting forced to its value.
+-}
+forJvm : EcoConfig -> EcoConfig
+forJvm cfg =
+    List.foldl (\s c -> s.set s.value c) cfg jvmProfile
+
+
+{-| `l` with `chunks` set to `b`.
+-}
+setChunks : Bool -> ListConfig -> ListConfig
+setChunks b l =
+    { l | chunks = b }
+
+
+{-| `f` with `enabled` set to `b`.
+-}
+setFusionEnabled : Bool -> BytesFusionConfig -> BytesFusionConfig
+setFusionEnabled b f =
+    { f | enabled = b }
+
+
+{-| `f` with `decode` set to `b`.
+-}
+setFusionDecode : Bool -> BytesFusionConfig -> BytesFusionConfig
+setFusionDecode b f =
+    { f | decode = b }
 
 
 {-| The `repr` settings of `default`: every representation pass on, and the
@@ -761,215 +992,235 @@ defaultRepr =
     }
 
 
-{-| A decoder for an `eco-config.json` document, which must be a JSON object.
+{-| A decoder for an `eco-config.json` document that fills the keys it omits
+from `default`: `decoderWith default`.
+-}
+decoder : D.Decoder x EcoConfig
+decoder =
+    decoderWith default
+
+
+{-| A decoder for an `eco-config.json` document, which must be a JSON object,
+that fills every key the document omits from `base`.
 
 Every key is optional, in the document and in each object within it, and a
-missing key takes its value from `default`. Unknown keys are ignored. The
+missing key takes its value from `base`. Unknown keys are ignored. The
 exceptions are these:
 
   - An `engine`, `borrow.reify` or `native.parallelOpt` string that is not
-    recognized gives the default.
+    recognized, or is missing, gives `base`'s value.
   - The two `LssStampConfig` settings are read from the `mono.lss` object
     itself, as `instanceQualMaxInstances` and `census`.
+
+`base` is the build mode's defaults (`default` for optimized mode, `devDefaults`
+for dev mode), so a setting the file names overrides the mode's default for
+that setting alone, and one it does not name keeps the mode's default.
 
 The decoder never fails with a problem of its own, so its problem type is left
 open.
 
 -}
-decoder : D.Decoder x EcoConfig
-decoder =
+decoderWith : EcoConfig -> D.Decoder x EcoConfig
+decoderWith base =
     D.pure EcoConfig
-        |> D.apply (D.optionalField "inline" inlineDecoder default.inline)
-        |> D.apply (D.optionalField "bytesFusion" bytesFusionDecoder default.bytesFusion)
-        |> D.apply (D.optionalField "logicalTypes" logicalTypesDecoder default.logicalTypes)
-        |> D.apply (D.optionalField "cafMemo" cafMemoDecoder default.cafMemo)
-        |> D.apply (D.optionalField "mono" monoDecoder default.mono)
-        |> D.apply (D.optionalField "borrow" borrowDecoder default.borrow)
-        |> D.apply (D.optionalField "list" listDecoder default.list)
-        |> D.apply (D.optionalField "aggPromote" D.bool default.aggPromote)
-        |> D.apply (D.optionalField "ctorInline" D.bool default.ctorInline)
-        |> D.apply (D.optionalField "sretResults" D.bool default.sretResults)
-        |> D.apply (D.optionalField "psplitParams" D.bool default.psplitParams)
-        |> D.apply (D.optionalField "sretFresh" D.bool default.sretFresh)
-        |> D.apply (D.optionalField "sretTailFuncs" D.bool default.sretTailFuncs)
-        |> D.apply (D.optionalField "stringLengthOp" D.bool default.stringLengthOp)
-        |> D.apply (D.optionalField "appendSplit" D.bool default.appendSplit)
-        |> D.apply (D.optionalField "stringOrderIntrinsic" D.bool default.stringOrderIntrinsic)
-        |> D.apply (D.optionalField "valueEq" D.bool default.valueEq)
-        |> D.apply (D.optionalField "arrayTemplates" D.bool default.arrayTemplates)
-        |> D.apply (D.optionalField "stringTinySliceLimit" D.int default.stringTinySliceLimit)
-        |> D.apply (D.optionalField "hashIntrinsic" D.bool default.hashIntrinsic)
-        |> D.apply (D.optionalField "hashedSpine" D.bool default.hashedSpine)
-        |> D.apply (D.optionalField "hashedCensus" D.bool default.hashedCensus)
-        |> D.apply (D.optionalField "kernelGcLeaf" D.bool default.kernelGcLeaf)
-        |> D.apply (D.optionalField "callPurityAttrs" D.bool default.callPurityAttrs)
-        |> D.apply (D.optionalField "constThunks" D.int default.constThunks)
-        |> D.apply (D.optionalField "constThunksReport" D.bool default.constThunksReport)
-        |> D.apply (D.optionalField "cse" cseDecoder default.cse)
-        |> D.apply (D.optionalField "gc" gcDecoder default.gc)
-        |> D.apply (D.optionalField "repr" reprDecoder default.repr)
-        |> D.apply (D.optionalField "native" nativeDecoder default.native)
+        |> D.apply (D.optionalField "inline" (inlineDecoder base.inline) base.inline)
+        |> D.apply (D.optionalField "bytesFusion" (bytesFusionDecoder base.bytesFusion) base.bytesFusion)
+        |> D.apply (D.optionalField "logicalTypes" (logicalTypesDecoder base.logicalTypes) base.logicalTypes)
+        |> D.apply (D.optionalField "cafMemo" (cafMemoDecoder base.cafMemo) base.cafMemo)
+        |> D.apply (D.optionalField "mono" (monoDecoder base.mono) base.mono)
+        |> D.apply (D.optionalField "borrow" (borrowDecoder base.borrow) base.borrow)
+        |> D.apply (D.optionalField "list" (listDecoder base.list) base.list)
+        |> D.apply (D.optionalField "aggPromote" D.bool base.aggPromote)
+        |> D.apply (D.optionalField "ctorInline" D.bool base.ctorInline)
+        |> D.apply (D.optionalField "sretResults" D.bool base.sretResults)
+        |> D.apply (D.optionalField "psplitParams" D.bool base.psplitParams)
+        |> D.apply (D.optionalField "sretFresh" D.bool base.sretFresh)
+        |> D.apply (D.optionalField "sretTailFuncs" D.bool base.sretTailFuncs)
+        |> D.apply (D.optionalField "stringLengthOp" D.bool base.stringLengthOp)
+        |> D.apply (D.optionalField "appendSplit" D.bool base.appendSplit)
+        |> D.apply (D.optionalField "stringOrderIntrinsic" D.bool base.stringOrderIntrinsic)
+        |> D.apply (D.optionalField "valueEq" D.bool base.valueEq)
+        |> D.apply (D.optionalField "valueEqTypes" D.bool base.valueEqTypes)
+        |> D.apply (D.optionalField "arrayTemplates" D.bool base.arrayTemplates)
+        |> D.apply (D.optionalField "spanIntrinsics" D.bool base.spanIntrinsics)
+        |> D.apply (D.optionalField "stringTemplates" (D.map Just D.bool) base.stringTemplates)
+        |> D.apply (D.optionalField "projectionLayouts" D.bool base.projectionLayouts)
+        |> D.apply (D.optionalField "stringTinySliceLimit" D.int base.stringTinySliceLimit)
+        |> D.apply (D.optionalField "hashIntrinsic" D.bool base.hashIntrinsic)
+        |> D.apply (D.optionalField "hashedSpine" D.bool base.hashedSpine)
+        |> D.apply (D.optionalField "hashedCensus" D.bool base.hashedCensus)
+        |> D.apply (D.optionalField "kernelGcLeaf" D.bool base.kernelGcLeaf)
+        |> D.apply (D.optionalField "callPurityAttrs" D.bool base.callPurityAttrs)
+        |> D.apply (D.optionalField "constThunks" D.int base.constThunks)
+        |> D.apply (D.optionalField "constThunksReport" D.bool base.constThunksReport)
+        |> D.apply (D.optionalField "cse" (cseDecoder base.cse) base.cse)
+        |> D.apply (D.optionalField "gc" (gcDecoder base.gc) base.gc)
+        |> D.apply (D.optionalField "repr" (reprDecoder base.repr) base.repr)
+        |> D.apply (D.optionalField "native" (nativeDecoder base.native) base.native)
 
 
-{-| A decoder for the `native` object, each key falling back to `default`. A
-`parallelOpt` string that `parallelOptFromString` does not recognize gives the
-default. It does not check the ranges of the numbers; `clamp` does.
+{-| A decoder for the `native` object, each key falling back to `base`. A
+`parallelOpt` string that `parallelOptFromString` does not recognize gives `base`'s
+value. It does not check the ranges of the numbers; `clamp` does.
 -}
-nativeDecoder : D.Decoder x NativeConfig
-nativeDecoder =
+nativeDecoder : NativeConfig -> D.Decoder x NativeConfig
+nativeDecoder base =
     D.pure
         (\optLevel splitCodegen parallelOpt ->
             { optLevel = optLevel
             , splitCodegen = splitCodegen
-            , parallelOpt = Maybe.withDefault default.native.parallelOpt parallelOpt
+            , parallelOpt = Maybe.withDefault base.parallelOpt parallelOpt
             }
         )
-        |> D.apply (D.optionalField "optLevel" D.int default.native.optLevel)
-        |> D.apply (D.optionalField "splitCodegen" D.int default.native.splitCodegen)
+        |> D.apply (D.optionalField "optLevel" D.int base.optLevel)
+        |> D.apply (D.optionalField "splitCodegen" D.int base.splitCodegen)
         |> D.apply (D.optionalField "parallelOpt" (D.map parallelOptFromString D.string) Nothing)
 
 
-{-| A decoder for the `repr` object, each key falling back to `default`.
+{-| A decoder for the `repr` object, each key falling back to `base`.
 -}
-reprDecoder : D.Decoder x ReprConfig
-reprDecoder =
+reprDecoder : ReprConfig -> D.Decoder x ReprConfig
+reprDecoder base =
     D.pure ReprConfig
-        |> D.apply (D.optionalField "eraseWrappers" D.bool defaultRepr.eraseWrappers)
-        |> D.apply (D.optionalField "eraseUnboxed" D.bool defaultRepr.eraseUnboxed)
-        |> D.apply (D.optionalField "nullableMaybe" D.bool defaultRepr.nullableMaybe)
-        |> D.apply (D.optionalField "nullableUser" D.bool defaultRepr.nullableUser)
-        |> D.apply (D.optionalField "knownCtorCase" D.bool defaultRepr.knownCtorCase)
-        |> D.apply (D.optionalField "sretCtors" D.bool defaultRepr.sretCtors)
-        |> D.apply (D.optionalField "taggedUnions" D.bool defaultRepr.taggedUnions)
-        |> D.apply (D.optionalField "census" (D.map Just D.string) defaultRepr.census)
-        |> D.apply (D.optionalField "validate" D.bool defaultRepr.validate)
+        |> D.apply (D.optionalField "eraseWrappers" D.bool base.eraseWrappers)
+        |> D.apply (D.optionalField "eraseUnboxed" D.bool base.eraseUnboxed)
+        |> D.apply (D.optionalField "nullableMaybe" D.bool base.nullableMaybe)
+        |> D.apply (D.optionalField "nullableUser" D.bool base.nullableUser)
+        |> D.apply (D.optionalField "knownCtorCase" D.bool base.knownCtorCase)
+        |> D.apply (D.optionalField "sretCtors" D.bool base.sretCtors)
+        |> D.apply (D.optionalField "taggedUnions" D.bool base.taggedUnions)
+        |> D.apply (D.optionalField "census" (D.map Just D.string) base.census)
+        |> D.apply (D.optionalField "validate" D.bool base.validate)
 
 
-{-| A decoder for the `gc` object, each key falling back to `default`.
+{-| A decoder for the `gc` object, each key falling back to `base`.
 -}
-gcDecoder : D.Decoder x GcConfig
-gcDecoder =
+gcDecoder : GcConfig -> D.Decoder x GcConfig
+gcDecoder base =
     D.pure GcConfig
-        |> D.apply (D.optionalField "preLink" D.bool default.gc.preLink)
-        |> D.apply (D.optionalField "report" D.bool default.gc.report)
+        |> D.apply (D.optionalField "preLink" D.bool base.preLink)
+        |> D.apply (D.optionalField "report" D.bool base.report)
 
 
-{-| A decoder for the `list` object, each key falling back to `default`.
+{-| A decoder for the `list` object, each key falling back to `base`.
 -}
-listDecoder : D.Decoder x ListConfig
-listDecoder =
+listDecoder : ListConfig -> D.Decoder x ListConfig
+listDecoder base =
     D.pure ListConfig
-        |> D.apply (D.optionalField "chunks" D.bool default.list.chunks)
-        |> D.apply (D.optionalField "consIntrinsic" D.bool default.list.consIntrinsic)
-        |> D.apply (D.optionalField "report" D.bool default.list.report)
+        |> D.apply (D.optionalField "chunks" D.bool base.chunks)
+        |> D.apply (D.optionalField "consIntrinsic" D.bool base.consIntrinsic)
+        |> D.apply (D.optionalField "report" D.bool base.report)
 
 
-{-| A decoder for the `cse` object, each key falling back to `default`.
+{-| A decoder for the `cse` object, each key falling back to `base`.
 -}
-cseDecoder : D.Decoder x CseConfig
-cseDecoder =
+cseDecoder : CseConfig -> D.Decoder x CseConfig
+cseDecoder base =
     D.pure CseConfig
-        |> D.apply (D.optionalField "enabled" D.bool default.cse.enabled)
-        |> D.apply (D.optionalField "report" D.bool default.cse.report)
-        |> D.apply (D.optionalField "minCost" D.int default.cse.minCost)
-        |> D.apply (D.optionalField "maxPerDef" D.int default.cse.maxPerDef)
-        |> D.apply (D.optionalField "hashMerge" D.bool default.cse.hashMerge)
+        |> D.apply (D.optionalField "enabled" D.bool base.enabled)
+        |> D.apply (D.optionalField "report" D.bool base.report)
+        |> D.apply (D.optionalField "minCost" D.int base.minCost)
+        |> D.apply (D.optionalField "maxPerDef" D.int base.maxPerDef)
+        |> D.apply (D.optionalField "hashMerge" D.bool base.hashMerge)
 
 
 {-| A decoder for the `inline` object, which has a key for every field of
-`InlineConfig`, each falling back to `default`.
+`InlineConfig`, each falling back to `base`.
 -}
-inlineDecoder : D.Decoder x InlineConfig
-inlineDecoder =
+inlineDecoder : InlineConfig -> D.Decoder x InlineConfig
+inlineDecoder base =
     D.pure InlineConfig
-        |> D.apply (D.optionalField "preMonoThreshold" D.int default.inline.preMonoThreshold)
-        |> D.apply (D.optionalField "postMonoThreshold" D.int default.inline.postMonoThreshold)
-        |> D.apply (D.optionalField "etaThreshold" D.int default.inline.etaThreshold)
-        |> D.apply (D.optionalField "whitelist" (D.list D.string) default.inline.whitelist)
-        |> D.apply (D.optionalField "blacklist" (D.list D.string) default.inline.blacklist)
-        |> D.apply (D.optionalField "maxPerFunction" D.int default.inline.maxPerFunction)
-        |> D.apply (D.optionalField "preMonoFixpointIterations" D.int default.inline.preMonoFixpointIterations)
-        |> D.apply (D.optionalField "postMonoFixpointIterations" D.int default.inline.postMonoFixpointIterations)
-        |> D.apply (D.optionalField "hofThreshold" D.int default.inline.hofThreshold)
-        |> D.apply (D.optionalField "loopify" D.bool default.inline.loopify)
-        |> D.apply (D.optionalField "arityRaise" D.bool default.inline.arityRaise)
-        |> D.apply (D.optionalField "raiseAppliedShareMin" D.int default.inline.raiseAppliedShareMin)
-        |> D.apply (D.optionalField "partialHof" D.bool default.inline.partialHof)
-        |> D.apply (D.optionalField "preserveSets" D.bool default.inline.preserveSets)
-        |> D.apply (D.optionalField "pruneDead" D.bool default.inline.pruneDead)
-        |> D.apply (D.optionalField "preMono" D.bool default.inline.preMono)
-        |> D.apply (D.optionalField "postMono" D.bool default.inline.postMono)
-        |> D.apply (D.optionalField "etaExpand" D.bool default.inline.etaExpand)
-        |> D.apply (D.optionalField "etaOnly" (D.list D.string) default.inline.etaOnly)
-        |> D.apply (D.optionalField "etaKernels" D.bool default.inline.etaKernels)
-        |> D.apply (D.optionalField "report" D.bool default.inline.report)
-        |> D.apply (D.optionalField "kernelFactsDce" D.bool default.inline.kernelFactsDce)
-        |> D.apply (D.optionalField "kernelCostClasses" D.bool default.inline.kernelCostClasses)
-        |> D.apply (D.optionalField "kernelCostInline" D.int default.inline.kernelCostInline)
-        |> D.apply (D.optionalField "kernelCostGcLeaf" D.int default.inline.kernelCostGcLeaf)
-        |> D.apply (D.optionalField "kernelCostAlloc" D.int default.inline.kernelCostAlloc)
-        |> D.apply (D.optionalField "kernelCostHof" D.int default.inline.kernelCostHof)
-        |> D.apply (D.optionalField "aliasForward" D.bool default.inline.aliasForward)
+        |> D.apply (D.optionalField "preMonoThreshold" D.int base.preMonoThreshold)
+        |> D.apply (D.optionalField "postMonoThreshold" D.int base.postMonoThreshold)
+        |> D.apply (D.optionalField "etaThreshold" D.int base.etaThreshold)
+        |> D.apply (D.optionalField "whitelist" (D.list D.string) base.whitelist)
+        |> D.apply (D.optionalField "blacklist" (D.list D.string) base.blacklist)
+        |> D.apply (D.optionalField "maxPerFunction" D.int base.maxPerFunction)
+        |> D.apply (D.optionalField "preMonoFixpointIterations" D.int base.preMonoFixpointIterations)
+        |> D.apply (D.optionalField "postMonoFixpointIterations" D.int base.postMonoFixpointIterations)
+        |> D.apply (D.optionalField "hofThreshold" D.int base.hofThreshold)
+        |> D.apply (D.optionalField "loopify" D.bool base.loopify)
+        |> D.apply (D.optionalField "arityRaise" D.bool base.arityRaise)
+        |> D.apply (D.optionalField "raiseAppliedShareMin" D.int base.raiseAppliedShareMin)
+        |> D.apply (D.optionalField "partialHof" D.bool base.partialHof)
+        |> D.apply (D.optionalField "preserveSets" D.bool base.preserveSets)
+        |> D.apply (D.optionalField "pruneDead" D.bool base.pruneDead)
+        |> D.apply (D.optionalField "preMono" D.bool base.preMono)
+        |> D.apply (D.optionalField "postMono" D.bool base.postMono)
+        |> D.apply (D.optionalField "etaExpand" D.bool base.etaExpand)
+        |> D.apply (D.optionalField "etaOnly" (D.list D.string) base.etaOnly)
+        |> D.apply (D.optionalField "etaKernels" D.bool base.etaKernels)
+        |> D.apply (D.optionalField "report" D.bool base.report)
+        |> D.apply (D.optionalField "kernelFactsDce" D.bool base.kernelFactsDce)
+        |> D.apply (D.optionalField "kernelCostClasses" D.bool base.kernelCostClasses)
+        |> D.apply (D.optionalField "kernelCostInline" D.int base.kernelCostInline)
+        |> D.apply (D.optionalField "kernelCostGcLeaf" D.int base.kernelCostGcLeaf)
+        |> D.apply (D.optionalField "kernelCostAlloc" D.int base.kernelCostAlloc)
+        |> D.apply (D.optionalField "kernelCostHof" D.int base.kernelCostHof)
+        |> D.apply (D.optionalField "aliasForward" D.bool base.aliasForward)
 
 
-{-| A decoder for the `bytesFusion` object, falling back to `default`.
+{-| A decoder for the `bytesFusion` object, falling back to `base`.
 -}
-bytesFusionDecoder : D.Decoder x BytesFusionConfig
-bytesFusionDecoder =
+bytesFusionDecoder : BytesFusionConfig -> D.Decoder x BytesFusionConfig
+bytesFusionDecoder base =
     D.pure BytesFusionConfig
-        |> D.apply (D.optionalField "enabled" D.bool default.bytesFusion.enabled)
+        |> D.apply (D.optionalField "enabled" D.bool base.enabled)
+        |> D.apply (D.optionalField "decode" D.bool base.decode)
 
 
-{-| A decoder for the `cafMemo` object, each key falling back to `default`. The
+{-| A decoder for the `cafMemo` object, each key falling back to `base`. The
 hoisting settings are in a nested `hoist` object.
 -}
-cafMemoDecoder : D.Decoder x CafMemoConfig
-cafMemoDecoder =
+cafMemoDecoder : CafMemoConfig -> D.Decoder x CafMemoConfig
+cafMemoDecoder base =
     D.pure CafMemoConfig
-        |> D.apply (D.optionalField "enabled" D.bool default.cafMemo.enabled)
-        |> D.apply (D.optionalField "census" D.bool default.cafMemo.census)
-        |> D.apply (D.optionalField "dedupe" D.bool default.cafMemo.dedupe)
-        |> D.apply (D.optionalField "hoist" cafHoistDecoder default.cafMemo.hoist)
+        |> D.apply (D.optionalField "enabled" D.bool base.enabled)
+        |> D.apply (D.optionalField "scalars" D.bool base.scalars)
+        |> D.apply (D.optionalField "census" D.bool base.census)
+        |> D.apply (D.optionalField "dedupe" D.bool base.dedupe)
+        |> D.apply (D.optionalField "hoist" (cafHoistDecoder base.hoist) base.hoist)
 
 
 {-| A decoder for the `cafMemo.hoist` object, each key falling back to
-`default`.
+`base`.
 -}
-cafHoistDecoder : D.Decoder x CafHoistConfig
-cafHoistDecoder =
+cafHoistDecoder : CafHoistConfig -> D.Decoder x CafHoistConfig
+cafHoistDecoder base =
     D.pure CafHoistConfig
-        |> D.apply (D.optionalField "enabled" D.bool default.cafMemo.hoist.enabled)
-        |> D.apply (D.optionalField "minNodes" D.int default.cafMemo.hoist.minNodes)
-        |> D.apply (D.optionalField "maxHoists" D.int default.cafMemo.hoist.maxHoists)
+        |> D.apply (D.optionalField "enabled" D.bool base.enabled)
+        |> D.apply (D.optionalField "constData" D.bool base.constData)
+        |> D.apply (D.optionalField "minNodes" D.int base.minNodes)
+        |> D.apply (D.optionalField "maxHoists" D.int base.maxHoists)
 
 
-{-| A decoder for the `logicalTypes` object, falling back to `default`. It does
+{-| A decoder for the `logicalTypes` object, falling back to `base`. It does
 not check the range of `customMaxFields`; `clamp` does.
 -}
-logicalTypesDecoder : D.Decoder x LogicalTypesConfig
-logicalTypesDecoder =
+logicalTypesDecoder : LogicalTypesConfig -> D.Decoder x LogicalTypesConfig
+logicalTypesDecoder base =
     D.pure LogicalTypesConfig
-        |> D.apply (D.optionalField "customMaxFields" D.int default.logicalTypes.customMaxFields)
+        |> D.apply (D.optionalField "customMaxFields" D.int base.customMaxFields)
 
 
-{-| A decoder for the `borrow` object, each key falling back to `default`.
+{-| A decoder for the `borrow` object, each key falling back to `base`.
 `reify` is a string, read as `borrowReifyFromString` reads it, and one it does
-not recognize gives `default`'s `ROff`.
+not recognize, or a missing one, gives `base`'s.
 -}
-borrowDecoder : D.Decoder x BorrowConfig
-borrowDecoder =
+borrowDecoder : BorrowConfig -> D.Decoder x BorrowConfig
+borrowDecoder base =
     D.pure
         (\enabled reifyStr report validate ->
             { enabled = enabled
-            , reify = Maybe.withDefault default.borrow.reify (borrowReifyFromString reifyStr)
+            , reify = Maybe.withDefault base.reify (Maybe.andThen borrowReifyFromString reifyStr)
             , report = report
             , validate = validate
             }
         )
-        |> D.apply (D.optionalField "enabled" D.bool default.borrow.enabled)
-        |> D.apply (D.optionalField "reify" D.string "off")
-        |> D.apply (D.optionalField "report" D.bool default.borrow.report)
-        |> D.apply (D.optionalField "validate" D.bool default.borrow.validate)
+        |> D.apply (D.optionalField "enabled" D.bool base.enabled)
+        |> D.apply (D.optionalField "reify" (D.map Just D.string) Nothing)
+        |> D.apply (D.optionalField "report" D.bool base.report)
+        |> D.apply (D.optionalField "validate" D.bool base.validate)
 
 
 {-| Returns the `BorrowReify` that `s` names, `"off"` or `"rc"`, ignoring case
@@ -991,14 +1242,14 @@ borrowReifyFromString s =
 {-| A decoder for the `mono` object, which has the keys `engine`, `diffDump`,
 `validate`, `stagingReport`, `lss` and `limits`.
 
-A missing `engine`, or one that is not recognized, gives `default`'s engine.
+A missing `engine`, or one that is not recognized, gives `base`'s engine.
 
 -}
-monoDecoder : D.Decoder x MonoConfig
-monoDecoder =
+monoDecoder : MonoConfig -> D.Decoder x MonoConfig
+monoDecoder base =
     D.pure
         (\engine diffDump validate stagingReport lss limits ->
-            { engine = Maybe.withDefault default.mono.engine engine
+            { engine = Maybe.withDefault base.engine engine
             , diffDump = diffDump
             , validate = validate
             , stagingReport = stagingReport
@@ -1007,48 +1258,48 @@ monoDecoder =
             }
         )
         |> D.apply (D.optionalField "engine" (D.map monoEngineFromString D.string) Nothing)
-        |> D.apply (D.optionalField "diffDump" D.bool default.mono.diffDump)
-        |> D.apply (D.optionalField "validate" D.bool default.mono.validate)
-        |> D.apply (D.optionalField "stagingReport" D.bool default.mono.stagingReport)
-        |> D.apply (D.optionalField "lss" lssDecoder defaultLss)
-        |> D.apply (D.optionalField "limits" specLimitsDecoder defaultLimits)
+        |> D.apply (D.optionalField "diffDump" D.bool base.diffDump)
+        |> D.apply (D.optionalField "validate" D.bool base.validate)
+        |> D.apply (D.optionalField "stagingReport" D.bool base.stagingReport)
+        |> D.apply (D.optionalField "lss" (lssDecoder base.lss) base.lss)
+        |> D.apply (D.optionalField "limits" (specLimitsDecoder base.limits) base.limits)
 
 
 {-| A decoder for the `mono.limits` object, each key falling back to
-`defaultLimits`.
+`base`.
 -}
-specLimitsDecoder : D.Decoder x SpecLimits
-specLimitsDecoder =
+specLimitsDecoder : SpecLimits -> D.Decoder x SpecLimits
+specLimitsDecoder base =
     D.pure SpecLimits
-        |> D.apply (D.optionalField "specTypeNodes" D.int defaultLimits.specTypeNodes)
-        |> D.apply (D.optionalField "specBreadth" D.int defaultLimits.specBreadth)
+        |> D.apply (D.optionalField "specTypeNodes" D.int base.specTypeNodes)
+        |> D.apply (D.optionalField "specBreadth" D.int base.specBreadth)
 
 
-{-| A decoder for the `mono.lss` object, each key falling back to `defaultLss`.
+{-| A decoder for the `mono.lss` object, each key falling back to `base`.
 The `stamp` settings are read from this same object, by
 `lssInstanceQualDecoder`.
 -}
-lssDecoder : D.Decoder x LssConfig
-lssDecoder =
+lssDecoder : LssConfig -> D.Decoder x LssConfig
+lssDecoder base =
     D.pure LssConfig
-        |> D.apply (D.optionalField "enabled" D.bool defaultLss.enabled)
-        |> D.apply (D.optionalField "maxSetSize" D.int defaultLss.maxSetSize)
-        |> D.apply (D.optionalField "maxSpecsPerGlobal" D.int defaultLss.maxSpecsPerGlobal)
-        |> D.apply (D.optionalField "report" D.bool defaultLss.report)
-        |> D.apply (D.optionalField "qCensus" D.bool defaultLss.qCensus)
-        |> D.apply (D.optionalField "arrowCensus" D.bool defaultLss.arrowCensus)
-        |> D.apply lssInstanceQualDecoder
+        |> D.apply (D.optionalField "enabled" D.bool base.enabled)
+        |> D.apply (D.optionalField "maxSetSize" D.int base.maxSetSize)
+        |> D.apply (D.optionalField "maxSpecsPerGlobal" D.int base.maxSpecsPerGlobal)
+        |> D.apply (D.optionalField "report" D.bool base.report)
+        |> D.apply (D.optionalField "qCensus" D.bool base.qCensus)
+        |> D.apply (D.optionalField "arrowCensus" D.bool base.arrowCensus)
+        |> D.apply (lssInstanceQualDecoder base.stamp)
 
 
 {-| A decoder for the instance-qualification settings, read from the `mono.lss`
 object itself rather than from a nested one: `instanceQualMaxInstances` gives
-`maxInstances` and `census` gives `census`, each falling back to `defaultLss`.
+`maxInstances` and `census` gives `census`, each falling back to `base`.
 -}
-lssInstanceQualDecoder : D.Decoder x LssStampConfig
-lssInstanceQualDecoder =
+lssInstanceQualDecoder : LssStampConfig -> D.Decoder x LssStampConfig
+lssInstanceQualDecoder base =
     D.pure LssStampConfig
-        |> D.apply (D.optionalField "instanceQualMaxInstances" D.int defaultLss.stamp.maxInstances)
-        |> D.apply (D.optionalField "census" D.bool defaultLss.stamp.census)
+        |> D.apply (D.optionalField "instanceQualMaxInstances" D.int base.maxInstances)
+        |> D.apply (D.optionalField "census" D.bool base.census)
 
 
 {-| Returns the engine that `s` names, `"subst"`, `"solver"` or `"diff"`,
@@ -1354,14 +1605,25 @@ hash cfg =
                 else
                     []
                )
+            ++ (if cfg.cafMemo.enabled && cfg.cafMemo.scalars then
+                    [ "cafs=1" ]
+
+                else
+                    []
+               )
             ++ (if cfg.cafMemo.dedupe then
                     [ "cafd=1" ]
 
                 else
                     []
                )
-            ++ (if cfg.cafMemo.hoist.enabled then
-                    "cafh=1"
+            ++ (if cfg.cafMemo.hoist.enabled || cfg.cafMemo.hoist.constData then
+                    (if cfg.cafMemo.hoist.enabled then
+                        "cafh=1"
+
+                     else
+                        "cafhD=1"
+                    )
                         :: ((if cfg.cafMemo.hoist.minNodes /= default.cafMemo.hoist.minNodes then
                                 [ "cafhN=" ++ String.fromInt cfg.cafMemo.hoist.minNodes ]
 
@@ -1586,6 +1848,39 @@ hash cfg =
                )
             ++ (if cfg.arrayTemplates then
                     [ "arrtmpl=1" ]
+
+                else
+                    []
+               )
+            ++ (if cfg.spanIntrinsics then
+                    []
+
+                else
+                    [ "span=0" ]
+               )
+            ++ (if stringTemplatesOn cfg == cfg.spanIntrinsics then
+                    []
+
+                else if stringTemplatesOn cfg then
+                    [ "stmpl=1" ]
+
+                else
+                    [ "stmpl=0" ]
+               )
+            ++ (if cfg.valueEqTypes then
+                    [ "veqty=1" ]
+
+                else
+                    []
+               )
+            ++ (if cfg.bytesFusion.decode then
+                    []
+
+                else
+                    [ "bfd=0" ]
+               )
+            ++ (if cfg.projectionLayouts then
+                    [ "playout=1" ]
 
                 else
                     []

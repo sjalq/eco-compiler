@@ -133,17 +133,17 @@ setup_project() {   # $1 = project, $2 = tree; sets ENTRY HUB LEAF FLAGS PHASES
   case $p in
     synth)
       gen_synth "$t" || return 1
-      ENTRY=src/Main.elm; HUB=src/Hub.elm; LEAF=src/Leaf.elm; FLAGS=()
+      ENTRY=src/Main.elm; HUB=src/Hub.elm; LEAF=src/Leaf.elm; FLAGS=(--optimize --debug)
       PHASES="touch body iface sem shape" ;;
     stress)
       cp -r "$REPO/test/stress-elm/src" "$t/src" && cp "$REPO/test/stress-elm/elm.json" "$t/" || return 1
       ENTRY=src/JsonRoundtripNestedTree.elm; HUB=src/StressHarness.elm; LEAF=src/Xorshift32.elm
-      FLAGS=(--local-package "eco/kernel=$REPO/eco-kernel-cpp")
+      FLAGS=(--optimize --debug --local-package "eco/kernel=$REPO/eco-kernel")
       PHASES="touch body iface" ;;
     compiler)
       cp -r "$REPO/compiler/src" "$t/src" && cp "$REPO/compiler/cmake/bootstrap/build-kernel/elm.json" "$t/" || return 1
       ENTRY=src/Terminal/Main.elm; HUB=src/Compiler/Core/Name.elm; LEAF=src/Terminal/Bump.elm
-      FLAGS=(--optimize --kernel-package eco/compiler --local-package "eco/kernel=$REPO/eco-kernel-cpp")
+      FLAGS=(--optimize --kernel-package eco/compiler --local-package "eco/kernel=$REPO/eco-kernel")
       PHASES="touch body iface" ;;
     *) echo "unknown project $p" >&2; return 1 ;;
   esac
