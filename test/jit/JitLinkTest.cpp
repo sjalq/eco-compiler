@@ -1398,6 +1398,13 @@ define i64 @__entry(i64 %x) uwtable {
             TEST_FAIL(llvm::toString(std::move(err)));
         auto obj = jit.linkObject(objectBuffer(bytes, "mach-o"), {});
         if (!obj) TEST_FAIL(llvm::toString(obj.takeError()));
+        // A link graph also has metadata with object-file offsets. Only
+        // ranges that remain mapped may be advertised to object listeners.
+        const auto [base, end] = jit.codeSlabRange();
+        for (auto [lo, hi] : obj->data)
+            TEST_ASSERT(base <= lo && lo <= hi && hi <= end);
+        for (const auto &s : obj->symbols)
+            TEST_ASSERT(base <= s.address && s.address <= end && s.size <= end - s.address);
         auto entry = jit.lookupAll({"__entry"});
         if (!entry) TEST_FAIL(llvm::toString(entry.takeError()));
         TEST_ASSERT(map.numSections() == 1 && jit.stackMapSectionCount() == 1);

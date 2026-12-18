@@ -1,5 +1,5 @@
 // The JIT's object events and object transform (plans/eco-run-jit-11-jitlink.md, step 0.6):
-// JitObjectEvents/*. Each case loads a program through the lazy engine (RuntimeDyld) in a forked
+// JitObjectEvents/*. Each case loads a program through the native engine in a forked
 // child, one engine per process (ForkedChild.hpp), and watches the `JitObjectListener` feed that
 // tooling (perf maps, crash reports) relies on: one event per object, the stub block first, each
 // before any slot points into its object and after its stack map section is in the stack map.
@@ -221,7 +221,7 @@ void testEventsPerObject() {
             std::fprintf(stderr, "load: %s\n", llvm::toString(p.takeError()).c_str());
             return 1;
         }
-        CHILD_CHECK(p->lazy);
+        CHILD_CHECK(p->lazy == eco::jit::lazyUnsupportedReason().empty());
         CHILD_CHECK(p->stackMapsComplete());
         p->engine->markMainStarted();
         CHILD_CHECK(p->entry() == kChainLength);
@@ -313,7 +313,7 @@ struct OrderListener : eco::jit::JitObjectListener {
     }
 };
 
-// beforeLinkReturns: two compile threads, lazy: in every unit's event no slot of it holds its
+// beforeLinkReturns: two compile threads: in every unit's event no slot of it holds its
 // body yet, and its stack map record is already found.
 #if !defined(_WIN32)   // forks a child (ForkedChild.hpp): POSIX only
 void testBeforeLinkReturns() {
@@ -718,12 +718,15 @@ void registerJitObjectEventsTests(Testing::TestSuite& suite) {
                                 [] { onEachLinker(testEventsPerObject); }));
     suite.add(Testing::TestCase("JitObjectEvents/eventsPerObjectCached",
                                 [] { onEachLinker(testEventsPerObjectCached); }));
-    suite.add(Testing::TestCase("JitObjectEvents/eventsPerObjectSpeculative",
-                                [] { onEachLinker(testEventsPerObjectSpeculative); }));
     suite.add(Testing::TestCase("JitObjectEvents/beforeLinkReturns",
                                 [] { onEachLinker(testBeforeLinkReturns); }));
-    suite.add(Testing::TestCase("JitObjectEvents/linkOnOtherThread",
-                                [] { onEachLinker(testLinkOnOtherThread); }));
+    // These require an unpublished slot. Eager hosts link every unit at load.
+    if (eco::jit::lazyUnsupportedReason().empty()) {
+        suite.add(Testing::TestCase("JitObjectEvents/eventsPerObjectSpeculative",
+                                    [] { onEachLinker(testEventsPerObjectSpeculative); }));
+        suite.add(Testing::TestCase("JitObjectEvents/linkOnOtherThread",
+                                    [] { onEachLinker(testLinkOnOtherThread); }));
+    }
     suite.add(Testing::TestCase("JitObjectEvents/objectTransform",
                                 [] { onEachLinker(testObjectTransform); }));
     suite.add(Testing::TestCase("JitObjectEvents/noListeners", [] {

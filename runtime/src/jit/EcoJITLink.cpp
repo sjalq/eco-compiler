@@ -422,15 +422,18 @@ void LinkRecord::sectionsAllocated(LinkGraph &G) {
     // client plugins. The record is consumed only after all actions succeed.
     if (machO)
         g->record.unwindRegistered = !G.allocActions().empty();
+    // Object listeners consume these ranges after finalization. NoAlloc
+    // metadata (e.g. Mach-O compact unwind inputs) can still have file
+    // offsets here, and Finalize storage need not survive the link.
     for (Section &sec : G.sections()) {
-        if (sec.blocks().empty())
+        if (sec.getMemLifetime() != MemLifetime::Standard || sec.blocks().empty())
             continue;
         SectionRange range(sec);
         g->record.sections.push_back({sec.getName().str(), range.getStart().getValue(),
                                       range.getSize(), isExec(sec.getMemProt())});
     }
     for (Symbol *sym : G.defined_symbols()) {
-        if (!sym->hasName())
+        if (!sym->hasName() || sym->getBlock().getSection().getMemLifetime() != MemLifetime::Standard)
             continue;
         StringRef name = *sym->getName();
         if (machO)
