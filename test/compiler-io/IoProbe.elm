@@ -4,9 +4,12 @@ module IoProbe exposing (main)
 line, so test/scripts/compiler-io.test.js can check its behaviour on a real
 file system: `canonicalize <path>` prints `Utils.dirCanonicalizePath path`, and
 `remove-dir <path>` runs `Utils.dirRemoveDirectoryRecursiveIfExists path` and
-prints `removed`. A wrapper that crashes ends the program with its IO error.
+prints `removed`. `registry` prints the package registry path under the actual
+compiler cache, including its artifact version. A wrapper that crashes ends the
+program with its IO error.
 -}
 
+import Builder.Stuff as Stuff
 import System.Exit as Exit
 import System.IO as IO
 import Task exposing (Task)
@@ -25,6 +28,10 @@ main =
 run : List String -> Task Never ()
 run args =
     case args of
+        [ "registry" ] ->
+            Stuff.getPackageCache []
+                |> Task.andThen (Stuff.registry >> IO.printLn)
+
         [ "canonicalize", path ] ->
             Utils.dirCanonicalizePath path
                 |> Task.andThen IO.printLn
@@ -34,5 +41,5 @@ run args =
                 |> Task.andThen (\() -> IO.printLn "removed")
 
         _ ->
-            IO.printLn "usage: IoProbe (canonicalize | remove-dir) <path>"
+            IO.printLn "usage: IoProbe registry | (canonicalize | remove-dir) <path>"
                 |> Task.andThen (\() -> Exit.exitFailure)

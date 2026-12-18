@@ -151,11 +151,15 @@ test("removing a directory that cannot be removed crashes", () => {
 });
 
 test("a --local-package seen for the first time is copied into the package cache", () => {
-  const name = "ecotest/compiler-io-" + process.pid;
-  const ecoHome = process.env.ECO_HOME || path.join(os.homedir(), ".eco");
-  const version = fs.readFileSync(path.join(ROOT, "version.txt"), "utf8").trim();
-  const cacheDir = path.join(ecoHome, version, "packages", name);
-  fs.rmSync(cacheDir, { recursive: true, force: true });
+  const app = tmpdir("app");
+  const name = "ecotest/compiler-io-" + path.basename(app).split("-").pop().toLowerCase();
+  // Query the same compiler and cwd as the build. Its platform-specific home and artifact
+  // version can both differ from ~/.eco/<release version>.
+  const registry = runProbe(app, ["registry"]);
+  assert.strictEqual(registry.status, 0, registry.out + registry.err);
+  assert.strictEqual(path.basename(registry.out.trim()), "registry.dat");
+  const cacheDir = path.resolve(app, path.dirname(registry.out.trim()), name);
+  assert.ok(!fs.existsSync(cacheDir), "expected a fresh local package at " + cacheDir);
   try {
     const lib = tmpdir("lib");
     fs.mkdirSync(path.join(lib, "src"));
@@ -165,7 +169,6 @@ test("a --local-package seen for the first time is copied into the package cache
       "exposed-modules": ["Lib"], "elm-version": "0.19.0 <= v < 0.20.0",
       dependencies: { "elm/core": "1.0.0 <= v < 2.0.0" }, "test-dependencies": {},
     }, null, 4));
-    const app = tmpdir("app");
     const elmJson = JSON.parse(fs.readFileSync(path.join(ROOT, "test/elm/elm.json"), "utf8"));
     elmJson.dependencies.direct[name] = "1.0.0";
     fs.writeFileSync(path.join(app, "elm.json"), JSON.stringify(elmJson, null, 4));
@@ -176,7 +179,8 @@ test("a --local-package seen for the first time is copied into the package cache
       [ECO, "make", "src/Main.elm", "--output=out.js", `--local-package=${name}=${lib}`],
       { cwd: app, encoding: "utf8", timeout: 300000 });
     assert.strictEqual(r.status, 0, clean((r.stdout || "") + (r.stderr || "")));
-    assert.ok(fs.existsSync(path.join(cacheDir, "1.0.0/src/Lib.elm")), "no cache copy at " + cacheDir);
+    assert.deepStrictEqual(fs.readFileSync(path.join(cacheDir, "1.0.0/src/Lib.elm")),
+      fs.readFileSync(path.join(lib, "src/Lib.elm")));
   } finally {
     fs.rmSync(cacheDir, { recursive: true, force: true });
   }
