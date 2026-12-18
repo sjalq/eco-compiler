@@ -4,26 +4,29 @@
 // The entry test guards a single length load. A collection on the back
 // edge feeds the relocated array into the next iteration (HEAP_030).
 //
+// The array argument is %0. A relocated value has a new SSA number,
+// and a join of fast and slow paths is a pointer phi.
 // IR-LABEL: define {{.*}} @sum(
 // IR: icmp sgt i64
 // IR: br i1
 // IR-NOT: @eco_follow_forward(
-// IR: getelementptr i8, ptr addrspace(1) [[ARRAY:%[a-zA-Z0-9._]+]], i64 8
+// IR: getelementptr i8, ptr addrspace(1) %0, i64 8
 // IR: load i32
 // IR: phi i64
 // IR: icmp slt i64
 // IR: icmp ult i64
-// IR: getelementptr i8, ptr addrspace(1) [[ARRAY]], i64 %
+// IR: getelementptr i8, ptr addrspace(1) %0, i64 %
 // IR: load i64
 // IR: gc.statepoint{{.*}}@eco_minor_gc
 // IR: ret i64
 // IR-LABEL: define {{.*}} @backedge(
-// IR: getelementptr i8, ptr addrspace(1) [[INITIAL:%[a-zA-Z0-9._]+]], i64 8
-// IR: [[BASE:%[a-zA-Z0-9._]+]] = phi ptr addrspace(1) [ [[INITIAL]], {{%.*}} ], [ [[MOVED:%[a-zA-Z0-9._]+]],
+// IR: getelementptr i8, ptr addrspace(1) %0, i64 8
+// IR: %{{[.][0-9]+}} = phi ptr addrspace(1) [ %0, {{%.*}} ], [ %{{[1-9][0-9]*}},
 // IR: icmp slt i64
-// IR: getelementptr i8, ptr addrspace(1) [[BASE]], i64 %
+// IR: getelementptr i8, ptr addrspace(1) %{{[.][0-9]+}}, i64 %
 // IR: gc.statepoint{{.*}}@eco_minor_gc
-// IR: [[MOVED]] = call {{.*}}@llvm.experimental.gc.relocate
+// IR: %{{[1-9][0-9]*}} = call {{.*}}@llvm.experimental.gc.relocate
+// IR-LABEL: define {{.*}} @one_step(
 //
 // CHECK: [eco.dbg] 40
 // CHECK: [eco.dbg] 0

@@ -4,18 +4,21 @@
 // The length and guarded load use the same managed pointer. After a GC
 // the load must instead use the relocated pointer (HEAP_030).
 
+// The array argument is %0. A relocated value has a new SSA number,
+// and a join of fast and slow paths is a pointer phi.
 // IR-LABEL: define {{.*}} @checked(
 // IR-NOT: @eco_follow_forward(
-// IR: getelementptr i8, ptr addrspace(1) [[ARRAY:%[a-zA-Z0-9._]+]], i64 8
+// IR: getelementptr i8, ptr addrspace(1) %0, i64 8
 // IR: br i1
-// IR: getelementptr i8, ptr addrspace(1) [[ARRAY]], i64 %
+// IR: getelementptr i8, ptr addrspace(1) %0, i64 %
 // IR: ret i64
 // IR-LABEL: define {{.*}} @checked_gc(
 // IR: getelementptr i8, ptr addrspace(1) {{%.*}}, i64 8
 // IR: gc.statepoint{{.*}}@eco_minor_gc
-// IR: [[MOVED:%[a-zA-Z0-9._]+]] = call {{.*}}@llvm.experimental.gc.relocate
-// IR: getelementptr i8, ptr addrspace(1) [[MOVED]], i64 %
+// IR: %{{[1-9][0-9]*}} = call {{.*}}@llvm.experimental.gc.relocate
+// IR: getelementptr i8, ptr addrspace(1) %{{[1-9][0-9]*}}, i64 %
 // IR: ret i64
+// IR-LABEL: define {{.*}} @main(
 
 // CHECK: [eco.dbg] 42
 // CHECK: [eco.dbg] -1
