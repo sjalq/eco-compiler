@@ -77,8 +77,12 @@ def families(build):
                 syms = set()
                 for line in text.splitlines():
                     parts = line.split()
-                    if len(parts) == 3 and parts[1] == b"T" and SYMBOL.fullmatch(parts[2]):
-                        syms.add(parts[2])
+                    if len(parts) != 3 or parts[1] != b"T":
+                        continue
+                    # Darwin nm prints the Mach-O linker prefix. MLIR names omit it.
+                    name = parts[2].removeprefix(b"_") if sys.platform == "darwin" else parts[2]
+                    if SYMBOL.fullmatch(name):
+                        syms.add(name)
                 out[f] = syms
     return out
 

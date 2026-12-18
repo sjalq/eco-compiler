@@ -68,12 +68,14 @@ eco-mlir/BytesFusedEncodeCursorSurvivesGCTest
 eco-mlir/BytesLoopFusionShapesTest
 eco-mlir/DecodeFailureInCombinatorTest
 eco-mlir/Gopt003CaseStagingTest
-eco-mlir/KernelSequenceTest
+eco-mlir/KnownCtorCaseFoldTest
 eco-system/ArgsTest
+eco-system/CryptoHashTest
 eco-system/DynamicCodegenTest
 eco-system/ExitCode125Test
 eco-system/ExitWithCodeTest
 eco-system/FileSpecialPathsTest
+eco-system/FlatArrayDotTest
 eco-system/FlateNativeTest
 eco-system/HarnessExitNonZeroTest
 eco-system/HarnessStdinTest
