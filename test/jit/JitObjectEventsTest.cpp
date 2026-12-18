@@ -5,6 +5,7 @@
 // before any slot points into its object and after its stack map section is in the stack map.
 
 #include "JitTests.hpp"
+#include "../../runtime/src/jit/EcoJITLink.h"
 
 #include "../ForkedChild.hpp"
 #include "../allocator/TestHelpers.hpp"
@@ -140,11 +141,13 @@ void inChild(const std::function<int()> &scenario) {
 // (plans/eco-run-jit-11-jitlink.md, step 1 item 9).
 eco::jit::JITLinkerKind gLinker = eco::jit::JITLinkerKind::RuntimeDyld;
 
-// Runs `test` once with RuntimeDyld and, on Linux x86-64, once with JITLink.
+// Exercise each supported linker. Apple Silicon needs branch stubs for host calls.
 void onEachLinker(void (*test)()) {
+#if !defined(__APPLE__) || !defined(__aarch64__)
     gLinker = eco::jit::JITLinkerKind::RuntimeDyld;
     test();
-#if defined(__linux__) && defined(__x86_64__)
+#endif
+#if (defined(__linux__) && defined(__x86_64__)) || (defined(__APPLE__) && defined(__aarch64__))
     gLinker = eco::jit::JITLinkerKind::JITLink;
     test();
 #endif
@@ -724,7 +727,7 @@ void registerJitObjectEventsTests(Testing::TestSuite& suite) {
     suite.add(Testing::TestCase("JitObjectEvents/objectTransform",
                                 [] { onEachLinker(testObjectTransform); }));
     suite.add(Testing::TestCase("JitObjectEvents/noListeners", [] {
-        gLinker = eco::jit::JITLinkerKind::RuntimeDyld;   // 05's path, unchanged
+        gLinker = eco::jit::defaultJITLinker();
         testNoListeners();
     }));
 #endif

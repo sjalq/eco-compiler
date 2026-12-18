@@ -8,6 +8,9 @@
 
 #include "llvm/ExecutionEngine/JITLink/JITLink.h"
 #include "llvm/ExecutionEngine/Orc/EHFrameRegistrationPlugin.h"
+#if defined(__APPLE__) && defined(__aarch64__)
+#include "llvm/ExecutionEngine/Orc/UnwindInfoRegistrationPlugin.h"
+#endif
 #include "llvm/ExecutionEngine/Orc/Shared/AllocationActions.h"
 #include "llvm/ExecutionEngine/Orc/Shared/WrapperFunctionUtils.h"
 #include "llvm/Support/Memory.h"
@@ -254,28 +257,24 @@ private:
     std::atomic<int> codeInFlight_{0};
 };
 
-// Whether `name` is a stack map section's name (ELF or Mach-O).
-bool isStackMapSection(StringRef name) {
-    return name == ".llvm_stackmaps" || name == "__LLVM_STACKMAPS,__llvm_stackmaps";
-}
-
-// Whether `name` holds initialisers the lazy engine runs itself.
-bool isInitArraySection(StringRef name) {
-    return name == ".init_array" || name.starts_with(".init_array.") ||
-           name == "__DATA,__mod_init_func";
-}
-
 /**
  * Keeps the stack map and initialiser sections alive through pruning (nothing
  * refers to them) and fills the link's record after fixups.
  */
 class LinkRecordPlugin final : public LinkGraphLinkingLayer::Plugin {
 public:
-    explicit LinkRecordPlugin(LinkRecord &record) : record_(record) {}
+    LinkRecordPlugin(LinkRecord &record, const CodeSlab &slab)
+        : record_(record), base_(slab.range().first) {}
 
     void modifyPassConfig(MaterializationResponsibility &, LinkGraph &G,
                           PassConfiguration &config) override {
         record_.graphStarted(G.getName());
+        // Mach-O compact unwind encodes unsigned 32-bit offsets from the DSO
+        // base. Code grows up and data down, so a synthetic header in data
+        // would be above the functions. Every address fits relative to the slab.
+        if (G.getTargetTriple().isOSBinFormatMachO())
+            G.addAbsoluteSymbol("__jitlink$libunwind_dso_base", ExecutorAddr(base_), 0,
+                                Linkage::Strong, Scope::Local, /*IsLive=*/true);
         config.PrePrunePasses.insert(config.PrePrunePasses.begin(), [](LinkGraph &G) -> Error {
             for (Section &sec : G.sections()) {
                 const bool stackMaps = isStackMapSection(sec.getName());
@@ -301,6 +300,7 @@ public:
 
 private:
     LinkRecord &record_;
+    uint64_t base_;
 };
 
 // For each record of [p, end) up to a zero length word: fn(record, isFDE,
@@ -328,7 +328,7 @@ std::atomic<uint64_t> gSection{0}, gPerFDE{0}, gFdes{0}, gDeregistered{0};
 } // namespace
 
 JITLinkerKind defaultJITLinker() {
-#if defined(__linux__) && defined(__x86_64__)
+#if (defined(__linux__) && defined(__x86_64__)) || (defined(__APPLE__) && defined(__aarch64__))
     return JITLinkerKind::JITLink;
 #else
     return JITLinkerKind::RuntimeDyld;
@@ -356,10 +356,14 @@ Expected<JITLinkerKind> selectJITLinker(std::optional<JITLinkerKind> requested) 
 #if defined(_WIN32)
     if (kind == JITLinkerKind::JITLink)
         return slabError("ECO_JIT_LINKER=jitlink is not supported on Windows");
+#elif defined(__APPLE__) && defined(__aarch64__)
+    // RuntimeDyld truncates a Mach-O BRANCH26 to a host function outside
+    // the 128 MiB reach of a direct branch. JITLink inserts a local stub.
+    if (kind == JITLinkerKind::RuntimeDyld)
+        return slabError("ECO_JIT_LINKER=rtdyld cannot link distant calls on Apple Silicon");
 #elif !defined(__linux__)
     if (kind == JITLinkerKind::JITLink)
-        return slabError("ECO_JIT_LINKER=jitlink is not supported on this platform yet "
-                         "(plans/eco-run-jit-11-jitlink.md, step 6)");
+        return slabError("ECO_JIT_LINKER=jitlink needs Linux or Apple Silicon");
 #endif
     return kind;
 }
@@ -414,6 +418,10 @@ void LinkRecord::sectionsAllocated(LinkGraph &G) {
     if (!g)
         return;
     const bool machO = G.getTargetTriple().isOSBinFormatMachO();
+    // On Darwin the unwind plugin runs first, before this pass and any
+    // client plugins. The record is consumed only after all actions succeed.
+    if (machO)
+        g->record.unwindRegistered = !G.allocActions().empty();
     for (Section &sec : G.sections()) {
         if (sec.blocks().empty())
             continue;
@@ -524,9 +532,17 @@ extern "C" shared::CWrapperFunctionBuffer eco_jit_deregister_eh_frame_section(co
 
 namespace eco::jit {
 
-Error addEcoLinkPlugins(ExecutionSession &, ObjectLinkingLayer &layer, LinkRecord &record) {
-#if defined(__linux__)
-    layer.addPlugin(std::make_shared<LinkRecordPlugin>(record));
+Error addEcoLinkPlugins(ExecutionSession &session, ObjectLinkingLayer &layer, LinkRecord &record,
+                        const CodeSlab &slab) {
+#if defined(__APPLE__) && defined(__aarch64__)
+    auto unwind = UnwindInfoRegistrationPlugin::Create(session);
+    if (!unwind)
+        return unwind.takeError();
+    layer.addPlugin(std::move(*unwind));
+    layer.addPlugin(std::make_shared<LinkRecordPlugin>(record, slab));
+    return Error::success();
+#elif defined(__linux__)
+    layer.addPlugin(std::make_shared<LinkRecordPlugin>(record, slab));
     layer.addPlugin(std::make_shared<EHFrameRegistrationPlugin>(
         ExecutorAddr::fromPtr(&eco_jit_register_eh_frame_section),
         ExecutorAddr::fromPtr(&eco_jit_deregister_eh_frame_section)));
@@ -534,7 +550,7 @@ Error addEcoLinkPlugins(ExecutionSession &, ObjectLinkingLayer &layer, LinkRecor
 #else
     (void)layer;
     (void)record;
-    return slabError("eco's JITLink layer is Linux only (plans/eco-run-jit-11-jitlink.md)");
+    return slabError("eco's JITLink layer needs Linux or Apple Silicon");
 #endif
 }
 

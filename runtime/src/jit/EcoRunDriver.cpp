@@ -637,7 +637,7 @@ std::string usageText() {
     s += "  ECO_JIT_EAGER=1             same as --eager\n";
     s += "  ECO_RUN_SPECULATE=<p>       off|plan|refs, when --speculate is not given\n";
     s += "  ECO_JIT_UNIT_MAX_OPS=<n>    unit size cap in ops; 0 = one function per unit\n";
-    s += "  ECO_JIT_LINKER=<l>          jitlink|rtdyld (JITLink is the Linux x86-64 default)\n";
+    s += "  ECO_JIT_LINKER=<l>          jitlink|rtdyld (JITLink on Linux x86-64 and Apple Silicon)\n";
     s += "  ECO_JIT_TLS=0               JIT units call for the TLS words instead of inlining\n";
     s += "  ECO_RUN_CODE_SLAB_MB=<n>    size of the JIT code slab, default 1536, at most 2048\n";
     s += "  ECO_RUN_UNIT_LOG=<prefix>   write the unit plan and timeline to <prefix>.*.csv\n";

@@ -2,8 +2,8 @@
 // slab memory manager, the per-link record, eco's eh-frame registration with LLVM libunwind, the
 // link order (unwind data, stack map section, events), failures that leave nothing behind, and
 // the linker selection. Cases that load a program through the lazy engine run in a forked child
-// (one engine per process, ForkedChild.hpp); the others build an engine themselves. Linux only:
-// elsewhere each case reports itself skipped.
+// (one engine per process, ForkedChild.hpp). ELF-specific cases run on Linux x86-64.
+// The Mach-O case links against a host function on Apple Silicon.
 
 #include "JitTests.hpp"
 #include "JitTestSupport.hpp"
@@ -1360,6 +1360,51 @@ void skipped() { std::fprintf(stderr, "JitLink: skipped (not Linux x86-64)\n"); 
 }  // namespace
 
 void registerJitLinkTests(Testing::TestSuite& suite) {
+    suite.add(Testing::TestCase("JitLink/sectionNames", [] {
+        using namespace eco::jit;
+        TEST_ASSERT(isStackMapSection(".llvm_stackmaps"));
+        TEST_ASSERT(isStackMapSection("__llvm_stackmaps"));
+        TEST_ASSERT(isStackMapSection("__LLVM_STACKMAPS,__llvm_stackmaps"));
+        TEST_ASSERT(!isStackMapSection("__DATA,__llvm_stackmaps"));
+        TEST_ASSERT(isInitArraySection(".init_array"));
+        TEST_ASSERT(isInitArraySection("__DATA,__mod_init_func"));
+        TEST_ASSERT(!isInitArraySection(".init_array.1"));
+        TEST_ASSERT(isUnwindSection("__TEXT,__unwind_info"));
+        TEST_ASSERT(isUnwindSection("__TEXT,__eh_frame"));
+        TEST_ASSERT(!isUnwindSection("__TEXT,__text"));
+    }));
+#if defined(__APPLE__) && defined(__aarch64__)
+    suite.add(Testing::TestCase("JitLink/machOHostCall", [] {
+        // An empty anchor list looks up names from the object. Keep the IR
+        // underscores and call a host function outside direct branch range.
+        auto bytes = compileIR(R"ir(
+declare i64 @abs_fn(i64)
+declare void @llvm.experimental.stackmap(i64, i32, ...)
+define i64 @__entry(i64 %x) uwtable {
+  call void (i64, i32, ...) @llvm.experimental.stackmap(i64 1, i32 0)
+  %r = call i64 @abs_fn(i64 %x)
+  ret i64 %r
+}
+)ir");
+        Elm::StackMap map;
+        eco::EcoJITOptions options;
+        options.stackMap = &map;
+        auto engine = eco::EcoJIT::create(options);
+        if (!engine) TEST_FAIL(llvm::toString(engine.takeError()));
+        auto &jit = **engine;
+        TEST_ASSERT(jit.linker() == eco::jit::JITLinkerKind::JITLink);
+        const auto host = reinterpret_cast<uint64_t>(&ecoJitLinkTestAbs);
+        if (auto err = jit.defineAbsolute({{"abs_fn", host}}))
+            TEST_FAIL(llvm::toString(std::move(err)));
+        auto obj = jit.linkObject(objectBuffer(bytes, "mach-o"), {});
+        if (!obj) TEST_FAIL(llvm::toString(obj.takeError()));
+        auto entry = jit.lookupAll({"__entry"});
+        if (!entry) TEST_FAIL(llvm::toString(entry.takeError()));
+        TEST_ASSERT(map.numSections() == 1 && jit.stackMapSectionCount() == 1);
+        auto call = reinterpret_cast<int64_t (*)(int64_t)>(entry->at(0));
+        TEST_ASSERT(call(40) == 42);
+    }));
+#endif
     JITLINK_CASE("linkerSelection", testLinkerSelection);
     JITLINK_CASE("linkPluginsNeedJITLink", testLinkPluginsNeedJITLink);
     JITLINK_CASE("ehFrameClassify", testEhFrameClassify);

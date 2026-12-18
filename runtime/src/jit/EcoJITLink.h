@@ -50,14 +50,12 @@ namespace eco::jit {
 class LinkRecord;
 
 // The linker when neither the caller nor ECO_JIT_LINKER chooses one: JITLink
-// on Linux x86-64; RuntimeDyld elsewhere (macOS until a Mac run verifies
-// JITLink there, step 6; Windows always).
+// on Linux x86-64 and Apple Silicon, RuntimeDyld elsewhere.
 JITLinkerKind defaultJITLinker();
 // "rtdyld" or "jitlink"; anything else is an error naming ECO_JIT_LINKER.
 llvm::Expected<JITLinkerKind> parseJITLinker(llvm::StringRef value);
 // `requested` if set; else ECO_JIT_LINKER if set and not empty; else
-// `defaultJITLinker()`. JITLink where eco has no JITLink layer (Windows,
-// macOS before its Mac run) is an error.
+// `defaultJITLinker()`. Refuses a linker that cannot relocate this target.
 llvm::Expected<JITLinkerKind> selectJITLinker(std::optional<JITLinkerKind> requested);
 // Returns "rtdyld" or "jitlink".
 const char *jitLinkerName(JITLinkerKind kind);
@@ -119,12 +117,27 @@ private:
     std::vector<Graph> graphs_;
 };
 
-// Adds to `layer`, in this order: the record plugin (keeps `.llvm_stackmaps`
-// and `.init_array` alive through pruning and fills `record` after fixups),
-// then the EH-frame plugin whose actions register each object's `.eh_frame`
-// with LLVM libunwind. Linux only; elsewhere an error.
+// RuntimeDyld returns the bare Mach-O section name. JITLink includes the segment.
+inline bool isStackMapSection(llvm::StringRef name) {
+    return name == ".llvm_stackmaps" || name == "__llvm_stackmaps" ||
+           name == "__LLVM_STACKMAPS,__llvm_stackmaps";
+}
+
+inline bool isInitArraySection(llvm::StringRef name) {
+    return name == ".init_array" || name == "__mod_init_func" ||
+           name == "__DATA,__mod_init_func";
+}
+
+inline bool isUnwindSection(llvm::StringRef name) {
+    return name == ".eh_frame" || name == "__eh_frame" || name == "__TEXT,__eh_frame" ||
+           name == "__TEXT,__unwind_info";
+}
+
+// Keep the stack maps and initialisers alive, record the linked sections and
+// register unwind information for the lifetime of the allocation.
 llvm::Error addEcoLinkPlugins(llvm::orc::ExecutionSession &es,
-                              llvm::orc::ObjectLinkingLayer &layer, LinkRecord &record);
+                              llvm::orc::ObjectLinkingLayer &layer, LinkRecord &record,
+                              const CodeSlab &slab);
 
 // How an `.eh_frame` section is registered: as a whole, when it ends with a
 // terminator inside its bounds and every FDE refers to the CIE seen last;

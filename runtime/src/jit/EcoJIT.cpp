@@ -387,14 +387,6 @@ std::vector<std::string> externalDeclarationNames(mlir::Operation *module) {
 
 namespace {
 
-// Whether `name` is a stack map section's name (ELF, or Mach-O under
-// RuntimeDyld). JITLink names Mach-O sections `<segment>,<section>`
-// (`__LLVM_STACKMAPS,__llvm_stackmaps`, EcoJITLink.cpp): 11's step 6 (macOS on
-// JITLink) must share one predicate with EcoJITLink.cpp (11 review L5).
-bool isStackMapSection(StringRef name) {
-    return name == ".llvm_stackmaps" || name == "__llvm_stackmaps";
-}
-
 // Whether RuntimeDyld loads `section`: an allocated section of an ELF object,
 // every section of another format.
 bool isLoadedSection(const object::SectionRef &section) {
@@ -448,10 +440,8 @@ uint64_t slabBound(const object::ObjectFile &obj) {
 }
 
 // Returns the name of a section of `obj` that holds initialisers the engine
-// does not run (`.ctors`, `.preinit_array`, `__mod_init_func`, and the
-// prioritised `.init_array.<n>`: the engine runs only `.init_array`), or
-// empty. Under Mach-O the JITLink section names carry the segment
-// (`__DATA,__mod_init_func`); 11's step 6 must match those (review L5).
+// does not run (legacy constructors, pre-initialisers and prioritised ELF
+// arrays). The lazy engine runs plain initialiser arrays on ELF and Mach-O.
 std::string refusedInitSection(const object::ObjectFile &obj) {
     for (const object::SectionRef &sec : obj.sections()) {
         Expected<StringRef> name = sec.getName();
@@ -460,8 +450,7 @@ std::string refusedInitSection(const object::ObjectFile &obj) {
             continue;
         }
         if (*name == ".ctors" || name->starts_with(".ctors.") || *name == ".preinit_array" ||
-            name->starts_with(".preinit_array.") || name->starts_with(".init_array.") ||
-            *name == "__mod_init_func")
+            name->starts_with(".preinit_array.") || name->starts_with(".init_array."))
             return name->str();
     }
     return "";
@@ -483,6 +472,10 @@ std::vector<std::string> definedGlobalNames(const object::ObjectFile &obj) {
             consumeError(name.takeError());
             continue;
         }
+        // ORC adds the target prefix when it looks up these names, just as it
+        // does for IR anchors. Preserve any leading underscores in the IR name.
+        if (obj.isMachO())
+            name->consume_front("_");
         if (!name->empty())
             names.push_back(name->str());
     }
@@ -584,7 +577,8 @@ Error EcoJIT::buildObjectEngine() {
             auto layer = std::make_unique<ObjectLinkingLayer>(
                 session, jit::makeSlabJITLinkMemoryManager(*self->slab_, jit::SlabLayout::Packed,
                                                            self->linkRecord_.get()));
-            if (Error err = jit::addEcoLinkPlugins(session, *layer, *self->linkRecord_))
+            if (Error err = jit::addEcoLinkPlugins(session, *layer, *self->linkRecord_,
+                                                     *self->slab_))
                 return std::move(err);
             self->objectLayer_ = layer.get();
             return std::unique_ptr<ObjectLayer>(std::move(layer));
@@ -669,6 +663,9 @@ Error EcoJIT::buildObjectEngine() {
                     (void)elf;
                     size = object::ELFSymbolRef(sym).getSize();
                 }
+                // Match the IR names recorded by JITLink in LinkRecord::sectionsAllocated.
+                if (obj.isMachO())
+                    name->consume_front("_");
                 symbols->push_back({name->str(),
                                     it->second + (*value - (*sec)->getAddress()), size, code});
             }
@@ -780,7 +777,9 @@ Expected<jit::JitObject> EcoJIT::linkObject(std::unique_ptr<MemoryBuffer> object
     // Process-wide counters: a registration by another engine during this
     // link would count as this object's (11 review L6; to be recorded per
     // link before a second engine links concurrently, 11's step 6).
+#if defined(__linux__)
     const jit::EHFrameCounts ehBefore = jit::ehFrameRegistrationCounts();
+#endif
     auto failed = [&](std::string text) -> Error {
         currentRecord_ = nullptr;
         currentSymbols_ = nullptr;
@@ -811,9 +810,11 @@ Expected<jit::JitObject> EcoJIT::linkObject(std::unique_ptr<MemoryBuffer> object
         jit::LinkRecord::Graph &g = linkRecord_->graphs()[0];
         record = std::move(g.record);
         symbols = std::move(g.symbols);
+#if defined(__linux__)
         const jit::EHFrameCounts ehAfter = jit::ehFrameRegistrationCounts();
         record.unwindRegistered =
             ehAfter.section + ehAfter.perFDE > ehBefore.section + ehBefore.perFDE;
+#endif
     }
     if (!record.finalised)
         return failed(objectName + ": the linker did not finalise the object's memory");
@@ -821,8 +822,7 @@ Expected<jit::JitObject> EcoJIT::linkObject(std::unique_ptr<MemoryBuffer> object
         return failed(objectName + ": cannot make JIT code executable");
     bool hasUnwind = false;
     for (const jit::ObjectRecord::Section &sec : record.sections)
-        // Mach-O under JITLink: `__TEXT,__eh_frame` (11 review L5, step 6).
-        hasUnwind |= sec.name == ".eh_frame" || sec.name == "__eh_frame";
+        hasUnwind |= sec.size && jit::isUnwindSection(sec.name);
     if (hasUnwind && !record.unwindRegistered)
         return failed(objectName + ": the linker did not register the object's unwind data");
 
@@ -850,7 +850,7 @@ Expected<jit::JitObject> EcoJIT::publishLinked(const std::string &objectName,
     result.name = objectName;
     // 3. The stack map section, borrowed from the object's loaded bytes.
     for (const jit::ObjectRecord::Section &sec : record.sections) {
-        if (!isStackMapSection(sec.name) || sec.size == 0)
+        if (!jit::isStackMapSection(sec.name) || sec.size == 0)
             continue;
         std::string error;
         Elm::StackMap::SectionId id = stackMap_->addSection(
@@ -869,8 +869,7 @@ Expected<jit::JitObject> EcoJIT::publishLinked(const std::string &objectName,
             result.code.push_back(range);
         else
             result.data.push_back(range);
-        // ELF only; Mach-O's `__DATA,__mod_init_func` is step 6's (11 review L5).
-        if (sec.name == ".init_array")
+        if (jit::isInitArraySection(sec.name))
             result.initArray = range;
     }
     result.symbols = std::move(symbols);
@@ -967,7 +966,7 @@ EcoJIT::linkDataObjects(std::vector<std::unique_ptr<MemoryBuffer>> objects) {
     // later one would leave its section and events behind (11 review L8).
     for (const jit::LinkRecord::Graph *g : graphs)
         for (const jit::ObjectRecord::Section &sec : g->record.sections)
-            if (isStackMapSection(sec.name) && sec.size > 0)
+            if (jit::isStackMapSection(sec.name) && sec.size > 0)
                 return failed(g->name + ": a data object holds a stack map section");
     if (!slab_->endLink())
         return failed("the data objects: cannot make JIT code executable");

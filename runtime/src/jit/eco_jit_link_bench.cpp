@@ -433,7 +433,7 @@ public:
                              auto l = std::make_unique<ObjectLinkingLayer>(
                                  es, eco::jit::makeSlabJITLinkMemoryManager(*self->slab_, layout,
                                                                             &self->record_));
-                             if (Error err = eco::jit::addEcoLinkPlugins(es, *l, self->record_))
+                             if (Error err = eco::jit::addEcoLinkPlugins(es, *l, self->record_, *self->slab_))
                                  return std::move(err);
                              return std::unique_ptr<ObjectLayer>(std::move(l));
                          })
