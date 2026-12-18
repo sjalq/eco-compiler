@@ -48,6 +48,8 @@ Dockerfile
 
 # Documentation and plans (not needed for build)
 *.md
+# Shipped in every bundle and required at configure time by the JVM backend.
+!THIRD_PARTY_NOTICES.md
 plans/
 
 # Claude Code directory
