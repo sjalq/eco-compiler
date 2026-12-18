@@ -7,22 +7,28 @@
 // SpanGCSafety must rebase a live bytes cursor across them.
 
 // IR-LABEL: define {{.*}} @checked_pap(
-// IR: call {{.*}}@eco_follow_forward(
-// IR: call {{.*}}@eco_follow_forward(
+// IR: gc.statepoint{{.*}}@eco_alloc_inline_slow
+// IR: [[MOVED:%[a-zA-Z0-9._]+]] = call {{.*}}@llvm.experimental.gc.relocate
+// IR: [[BASE:%[a-zA-Z0-9._]+]] = phi ptr addrspace(1) {{.*}}[[MOVED]],
+// IR: getelementptr i8, ptr addrspace(1) [[BASE]], i64 %
 // IR: ret i64
 // IR-LABEL: define {{.*}} @checked_pap_group(
-// IR: call {{.*}}@eco_follow_forward(
-// IR: call {{.*}}@eco_follow_forward(
+// IR: gc.statepoint{{.*}}@eco_alloc_closure_group_l
+// IR: [[GROUP:%[a-zA-Z0-9._]+]] = call {{.*}}@llvm.experimental.gc.relocate
+// IR: getelementptr i8, ptr addrspace(1) [[GROUP]], i64 %
 // IR: ret i64
 // IR-LABEL: define {{.*}} @cursor_across_pap(
-// IR: gc.statepoint{{.*}}@elm_bytebuffer_data
+// IR: call ptr @elm_bytebuffer_data(
 // IR: gc.statepoint{{.*}}@eco_alloc_inline_slow
-// IR: gc.statepoint{{.*}}@elm_bytebuffer_data
+// IR: [[BYTES:%[a-zA-Z0-9._]+]] = call {{.*}}@llvm.experimental.gc.relocate
+// IR: [[BUFFER:%[a-zA-Z0-9._]+]] = phi ptr addrspace(1) {{.*}}[[BYTES]],
+// IR: call ptr @elm_bytebuffer_data(ptr addrspace(1) [[BUFFER]])
 // IR: ret i64
 // IR-LABEL: define {{.*}} @cursor_across_pap_group(
-// IR: gc.statepoint{{.*}}@elm_bytebuffer_data
+// IR: call ptr @elm_bytebuffer_data(
 // IR: gc.statepoint{{.*}}@eco_alloc_closure_group_l
-// IR: gc.statepoint{{.*}}@elm_bytebuffer_data
+// IR: [[CURSOR:%[a-zA-Z0-9._]+]] = call {{.*}}@llvm.experimental.gc.relocate
+// IR: call ptr @elm_bytebuffer_data(ptr addrspace(1) [[CURSOR]])
 // IR: ret i64
 
 // CHECK: [eco.dbg] 42

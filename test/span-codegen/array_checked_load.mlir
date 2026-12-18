@@ -1,20 +1,20 @@
 // RUN: %ecoc %s -emit=llvm 2>&1 | %FileCheck %s --check-prefix=IR
 // RUN: %ecoc %s -emit=jit 2>&1 | %FileCheck %s
 //
-// A length and its guarded load can use one forwarding check. If a GC
-// occurs in the successful arm the element must be resolved afresh.
+// The length and guarded load use the same managed pointer. After a GC
+// the load must instead use the relocated pointer (HEAP_030).
 
 // IR-LABEL: define {{.*}} @checked(
-// IR: call {{.*}}@eco_follow_forward(
-// IR: %eco.base = phi
-// IR: getelementptr {{.*}} %eco.base,
+// IR-NOT: @eco_follow_forward(
+// IR: getelementptr i8, ptr addrspace(1) [[ARRAY:%[a-zA-Z0-9._]+]], i64 8
 // IR: br i1
-// IR: getelementptr {{.*}} %eco.base,
+// IR: getelementptr i8, ptr addrspace(1) [[ARRAY]], i64 %
 // IR: ret i64
 // IR-LABEL: define {{.*}} @checked_gc(
-// IR: call {{.*}}@eco_follow_forward(
+// IR: getelementptr i8, ptr addrspace(1) {{%.*}}, i64 8
 // IR: gc.statepoint{{.*}}@eco_minor_gc
-// IR: call {{.*}}@eco_follow_forward(
+// IR: [[MOVED:%[a-zA-Z0-9._]+]] = call {{.*}}@llvm.experimental.gc.relocate
+// IR: getelementptr i8, ptr addrspace(1) [[MOVED]], i64 %
 // IR: ret i64
 
 // CHECK: [eco.dbg] 42

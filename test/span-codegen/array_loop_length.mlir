@@ -1,29 +1,29 @@
 // RUN: %ecoc %s -emit=llvm 2>&1 | %FileCheck %s --check-prefix=IR
 // RUN: %ecoc %s -emit=jit 2>&1 | %FileCheck %s
 //
-// The entry test guards the one array resolution. Neither the back edge
-// nor the continuation needs another. With a collection on the back edge
-// an outer length must not supply the base for an inner read.
+// The entry test guards a single length load. A collection on the back
+// edge feeds the relocated array into the next iteration (HEAP_030).
 //
 // IR-LABEL: define {{.*}} @sum(
 // IR: icmp sgt i64
 // IR: br i1
-// IR: call {{.*}}@eco_follow_forward(
-// IR: %eco.base = phi
-// IR: getelementptr {{.*}} %eco.base, i64 8
+// IR-NOT: @eco_follow_forward(
+// IR: getelementptr i8, ptr addrspace(1) [[ARRAY:%[a-zA-Z0-9._]+]], i64 8
 // IR: load i32
 // IR: phi i64
 // IR: icmp slt i64
 // IR: icmp ult i64
-// IR: getelementptr {{.*}} %eco.base,
+// IR: getelementptr i8, ptr addrspace(1) [[ARRAY]], i64 %
 // IR: load i64
 // IR: gc.statepoint{{.*}}@eco_minor_gc
 // IR: ret i64
 // IR-LABEL: define {{.*}} @backedge(
-// IR: call {{.*}}@eco_follow_forward(
+// IR: getelementptr i8, ptr addrspace(1) [[INITIAL:%[a-zA-Z0-9._]+]], i64 8
+// IR: [[BASE:%[a-zA-Z0-9._]+]] = phi ptr addrspace(1) [ [[INITIAL]], {{%.*}} ], [ [[MOVED:%[a-zA-Z0-9._]+]],
 // IR: icmp slt i64
-// IR: call {{.*}}@eco_follow_forward(
+// IR: getelementptr i8, ptr addrspace(1) [[BASE]], i64 %
 // IR: gc.statepoint{{.*}}@eco_minor_gc
+// IR: [[MOVED]] = call {{.*}}@llvm.experimental.gc.relocate
 //
 // CHECK: [eco.dbg] 40
 // CHECK: [eco.dbg] 0
