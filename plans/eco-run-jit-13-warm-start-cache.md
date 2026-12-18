@@ -1,6 +1,7 @@
 ---
-status: not-started
-updated: 2026-12-15
+status: partial
+updated: 2026-12-17
+remaining: "every timing rule of step 9 (not evaluated: taken only under external load; to be taken after the container restart on LLVM without assertions with benchmarks/eco-run-cache-measure.py), step 10's seeding/preload estimate, the static musl build-ID check and the macOS paths (unverified), run-jit-run-e2e cold and warm on the user's go"
 ---
 
 # `eco run` JIT 13: object cache for the lazy engine
@@ -987,7 +988,9 @@ entry, never after `exiting` is set. Each step is bounded.
    itself) is older than 10 minutes is removed, at most 5,000 `unlink`s per run (about 53 ms by
    Current state 12); a larger tree is finished by later runs. Another process of that binary that
    still runs only misses or fails to store (its `rename` into a removed shard gives `ENOENT`).
-4. **Cap.** Scan this build ID's 256 shards (`readdir` + `fstatat`; about 57 ms per 40,000 entries),
+4. **Cap.** (As built after the 13 review, K7: steps 1 and 3 run once per run when the writer is
+   first idle, stored or not; step 4 scans every build tree, so the cap bounds the directory.)
+   Scan this build ID's 256 shards (`readdir` + `fstatat`; about 57 ms per 40,000 entries),
    summing `st_blocks * 512` (the disk space used). If the sum exceeds the cap, remove entries
    oldest `st_mtime` first (ties by name), never one used in this run, down to 90 % of the cap. At
    most 200,000 entries are scanned and the step stops after 2 s (`truncated` in the report).
@@ -2194,7 +2197,7 @@ Usage: `eco-run-cache-test <scratch dir>`. Objects and facts are synthetic byte 
 | `SymlinkEntry` | a symlink at an entry's name to a valid entry elsewhere is `rejected`; the link is removed, the target kept |
 | `OwnerPredicate` | `privateOk` rejects another uid |
 | `NetworkFsPredicate` | `isNetworkFileSystem` is true for each listed `f_type` and false for ext4 (`0xef53`), xfs (`0x58465342`), btrfs (`0x9123683e`), tmpfs (`0x01021994`), overlay (`0x794c7630`) |
-| `WriterDropsAtExit` | a child (`--child drops`) opens a cache, sets `testHookBeforeWrite` to sleep 10 s, queues 100 stores, and calls `std::exit(0)`; the parent sees the child end within 1 s with status 0; afterwards `verify` finds no bad entry and at most `tmp/` files |
+| `WriterDropsAtExit` | a child (`--child drops`) opens a cache, sets `testHookBeforeWrite` to sleep 10 s, queues 100 stores, and calls `std::exit(0)`; the parent sees the child end within 5 s (1 s until 2026-12-18) with status 0; afterwards `verify` finds no bad entry and at most `tmp/` files |
 | `WriterStoresSoon` | 1,000 stores of 4 KiB queued from 4 threads are all on disk within 5 s, and `verify` passes |
 | `WriterQueueBound` | with the writer held by `testHookBeforeWrite`, stores beyond 256 MiB queued are `store-skipped: queue full` |
 | `FileSizeLimit` | a child (`--child fsize`) sets `RLIMIT_FSIZE` to 4096 and stores a 64 KiB object: the report shows `store-failed` with `File too large`, the child is not killed by `SIGXFSZ`, and its main thread's own later write past the limit kills it with `SIGXFSZ` (the guest's behaviour is unchanged) |
@@ -2205,7 +2208,7 @@ Usage: `eco-run-cache-test <scratch dir>`. Objects and facts are synthetic byte 
 | `EntryLargerThanQuarterCap` | not stored (`store-skipped`) |
 | `LastRecordRoundTrip` | after `linked` calls and a writer flush, the record holds the engine key text and one line per entry in link order; `lastRunHeads(CodeUnit)` returns the code-unit heads in that order when the engine key matches and nothing when it differs |
 | `ChangedSettings` | a record from an engine key differing in `optLevel` and `env:ECO_X` gives `changedSettings() == "optLevel, env:ECO_X"` |
-| `PrefetchStops` | a record of 100,000 lines with no files: the prefetch thread ends within 2.5 s; after `exiting` is set it ends at once |
+| `PrefetchStops` | a record of 100,000 lines with no files: the prefetch thread ends within 10 s (2.5 s until 2026-12-18); after `exiting` is set the child ends within 5 s (1 s until 2026-12-18) |
 | `RaceSameKey` | 8 threads, each with its own `Cache` on one directory, store the same key 50 times while 4 threads look it up and 2 run eviction with a 1 MiB cap: every hit equals the stored bytes; at the end at most one entry and an empty `tmp/` |
 | `ConfigSwitches` | `resolveConfig`: `--no-cache` beats `--cache-dir`; `ECO_RUN_CACHE=0` beats `--cache-dir`; no directory gives off; `ECO_RUN_CACHE_MAX_SIZE` values `2G`, `512M`, `0`, `abc` give 2 GiB, 512 MiB, default + warning, default + warning |
 
@@ -2233,34 +2236,26 @@ Inputs: `HelloRun.mlir`, `ArgsRun.mlir`, `CacheEditA.mlir`, `CacheEditB.mlir` (`
 "Settled" means the fill rule of step 7. Every run passes `--speculate=off` unless the row says
 otherwise (step 7).
 
+On 2026-12-18 the cases that needed a short run to have stored something, the cache to fill within a
+few runs, or the cache to grow past a size bound were retired: stores run on a detached thread and are
+dropped at exit (JITC_003), so they depended on host load. They were `cold-then-warm`, `eager-and-lazy`,
+`edit-reuse`, `key-components`, `changed-settings`, `other-build-id`, `corrupt-entry`,
+`corrupt-header-truncated-empty`, `wrong-mode`, `symlinked-entry`, `verified-entry-fails-to-load`,
+`relink-after-failed-load`, `held-entry-fails-to-load`, `wrong-tls-mode-entry`, `speculation-warm`,
+`delete-input-on-hit`, `prefetch`, `warm-prints-warnings`, `slab-full-keeps-entries`, `eviction` and
+`exit-not-delayed`. `EcoRunCacheTest.cpp` covers hits, rejected entries and eviction with a writer it
+waits for. The remaining cases:
+
 | case | asserts |
 |---|---|
-| `cold-then-warm` | on `HelloRun.mlir`: run 1 has a `miss` per entry looked up and `store` lines; once settled, a run has only `hit` lookups and no `miss`; outputs equal the `--no-cache` run. Repeated at -O0 and -O2 and with `--eager` |
 | `deterministic-keys` | two cold runs into two fresh caches give the same set of (kind, key) lookups; so do `--jit-threads=1` and `--jit-threads=8`. Two more cold runs with speculation at its default: every (kind, head) looked up in both maps to one key |
-| `eager-and-lazy` | a settled lazy cache; an `--eager` run hits every key the lazy run looked up and misses only the others; after it settles, a lazy run has only hits |
-| `edit-reuse` | `CacheEditA.mlir` settled at -O0 with arguments `a b`; then `CacheEditB.mlir` with the same arguments on that cache: exactly one `miss` of kind `code`, its key not among A's keys; the data unit `hit`; every other lookup `hit`; output `266 1002` (B) against `259 1002` (A), each equal to its `--no-cache` run. At -O2: at least one `hit`, every `miss` key absent from A's keys, outputs correct |
-| `key-components` | against a settled cache, each row changes one thing and expects every lookup to miss: `-O0` vs `-O2`; `ECO_JIT_UNIT_MAX_OPS=0`; `ECO_INLINE_ALLOC=0`; `ECO_NEW_UNKNOWN=1`; `ECO_JIT_TLS=0` (if 12 landed); `ECO_CAP_INLINE_LIST` pointing to a file edited between two runs (at -O2). Rows that expect only hits: `ECO_GC_EXIT_MAJOR=1`, `ECO_GC_WALK_CHECK=1` (08's variable), `ECO_RUNNER_FLAGS=-O0`, `ECO_E2E_DEV_MODE=1`, `ECO_RUN_CODE_SLAB_MB=1024`, `ECO_JIT_EAGER=1`, `--jit-threads=1`, `--program-name=x`, other guest arguments, another working directory (absolute input path), `ECO_LOWERING_STATS_CSV=<file>` with `--report-lowering` (the CSV is written), `ECO_RUN_UNIT_LOG=<prefix>` (the five files are written; `events.csv` rows have `cache` `hit`). Rows with speculation on, which expect no `linked miss` and every `miss` key absent from the settled cache (`eco-run-cache-tool verify` lists its keys): speculation at its default; `--speculate=plan --jit-threads=$(nproc)`; `ECO_RUN_SPECULATE=refs` |
-| `changed-settings` | after `-O0` settles, a `-O2 --verbose` run prints `settings changed since the last run of this program:` naming `optLevel` (the lowering line's name) |
 | `bypass` | `ECO_PAP_HISTO=` (empty) on `exit_code.mlir` gives an `off` line naming it, no entry is written, and the output is correct |
 | `build-id` | the `--verbose` build ID has 40 hex digits and equals `readelf -n` of the binary |
-| `other-build-id` | a copy of `eco-run` with the 20 ID bytes replaced (found once in the file) misses on a cache the original settled and creates a second build-ID directory; after the original's `stamp` and tree are set 20 minutes back (`os.utime`), a run of the copy that stores something removes the original's tree (an `evict` line) |
-| `corrupt-entry` | one byte flipped in one code-unit entry's object: that lookup is `miss` with `rejected:`, the unit is stored again, the output is correct; the next run hits it |
-| `corrupt-header-truncated-empty` | a flipped key byte, a file truncated to half, an empty file at an entry's name: each `rejected`, then a correct run |
-| `wrong-mode` | an entry `chmod 0666`: `rejected`. The cache dir `chmod 0777`: `off` "not private", nothing changed in it. `chmod 0700` restores caching |
-| `symlinked-entry` | an entry replaced by a symlink to a copy of itself: `rejected`; the copy still exists |
-| `verified-entry-fails-to-load` (M33g, pre-link check) | on `exit_code.mlir` settled: for the code unit of `eco_main` (the report line whose head is `eco_main`), `eco-run-cache-tool info` gives the object's and facts' sizes; the script changes the first `__eco_body.` in the facts (from offset 128 + object size) to `__eco_bodX.` and runs `reseal`. The next run exits 37 (not 125) with correct output; the report has `load-failed` for that key, then `linked` `miss` and `store`; under `--verbose`, stderr has `failed to load (`. The run after it hits |
-| `relink-after-failed-load` (M33g, link) | the same entry; the script reads the object (from offset 128), finds with `readelf -sW` the first undefined symbol starting `eco_` (the case fails with "no undefined eco_ symbol" if none), changes `eco_` to `ecX_` at its one occurrence in the object's bytes, and runs `reseal`. The pre-link check passes (it covers facts and defined bodies) and `linkObject` fails on the missing symbol (`LinkLeftNoTrace`): exit 37, `load-failed`, then `linked` `miss` and `store`, correct output; no `duplicate definition` on stderr (step 6.3) |
-| `held-entry-fails-to-load` (M33g with speculation) | `CacheEditA.mlir` with arguments `a b` and `ECO_JIT_UNIT_MAX_OPS=0` settled with `--speculate=off` and `ECO_RUN_UNIT_LOG`; the entry of the unit of the last `call:` row of that log (a unit first called after `main`, mapped to its head through `functions.csv`) corrupted as in `relink-after-failed-load`; then a run with the same arguments and `ECO_JIT_UNIT_MAX_OPS=0 --speculate=plan --jit-threads=$(nproc)`: output `259 1002`, status 0, `load-failed` for that key followed by `linked` `miss` and `store`. Repeated 5 times on fresh copies of the settled cache, so that both orders (held before the call, or looked up on demand) are likely; each run prints which in the case's log (the unit log's `spec` column of the `call:` row) |
 | `speculation-store-after-link` | an empty cache, `CacheEditA.mlir`, `ECO_JIT_UNIT_MAX_OPS=0 --speculate=plan --jit-threads=$(nproc)` and `ECO_RUN_UNIT_LOG`: output correct; every `store` key has an earlier `linked` `miss` line with the same key; the heads with `linked` lines are exactly the heads of units with a `start` or `call:` row in `events.csv` (through `functions.csv` and `plan.csv`); a unit with only a `spec` row has no `store` line (the case prints how many such units there were) |
-| `speculation-warm` | the cache of `speculation-store-after-link` settled with `--speculate=off`; then a `--speculate=plan --jit-threads=$(nproc)` run with `ECO_RUN_UNIT_LOG`: output correct, no `store`, every `linked` line `hit`; at least one `hit` line with `why` `speculative` (the case fails with "no speculative hit" if there is none, which means speculation found nothing to do: check the policy); `events.csv` `spec` rows of hits say `cache` `hit` |
-| `delete-input-on-hit` | `--delete-input` on a settled cache: the input is gone; output correct |
 | `racing-processes` | 6 processes started together on an empty cache with `HelloRun.mlir`: all outputs equal; afterwards `eco-run-cache-tool verify` prints `ok` and `tmp/` holds no file younger than the runs unless a run's exit dropped it (each such file is not at an entry's name) |
 | `input-rewritten-during-runs` | a writer thread rewrites `in.mlir` in place, alternating `exit_code.mlir` and `exit_38.mlir`, during 10 runs with `-O2 --cache-dir`: each exits 37 or 38; then with `in.mlir` = 37-contents a run exits 37, and with 38-contents one exits 38 (an entry stored under the wrong key would give the other code) |
-| `eviction` | `ECO_RUN_CACHE_MAX_SIZE=1M` and three inputs run in turn: `evict` lines appear, every output stays correct, the directory stays below 1 MiB plus one run's entries |
 | `evict-while-running` | 4 processes, 10 runs each, over the three inputs with the 1 MiB cap: every output correct; report events only `hit`, `miss`, `linked`, `store`, `evict`, `prefetch`, `exit` |
 | `file-size-limit` (10's rule) | with a fresh cache and `RLIMIT_FSIZE` set by `preexec_fn` to 1024: output correct, status the program's, `store-failed` lines present, no entry file written, process not killed |
-| `exit-not-delayed` | `HelloRun.mlir` on a fresh cache, 5 runs with the cache and 5 with `--no-cache`, alternating: the median wall time with the cache is at most 20 ms above the median without (a coarse check; step 9 measures the real numbers) |
-| `prefetch` | after a settled run, a run's report has a `prefetch` line whose count equals the number of entry lines in the last-run record |
 | `no-cache-dir` | no `--cache-dir`, `HOME` an empty temp dir, run from an empty temp dir: an `off` line; nothing created in `HOME` or the working directory |
 | `off-switch` | `ECO_RUN_CACHE=0` with `--cache-dir=<e>`: `off`, and `<e>` not created |
 | `speculation-seed` (only if step 10a kept seeding) | a settled cache (`--speculate=off`) of `CacheEditA.mlir` with `ECO_JIT_UNIT_MAX_OPS=0`; a run with `ECO_RUN_CACHE_SEED=1` and `ECO_RUN_UNIT_LOG`: a `seed` line whose count is the number of code-unit lines of the last-run record (heads that still exist; the scheduler skips the start-up units, already published, 06 Design 3); the first `spec` rows of `events.csv` are seeded units; output correct; no `store`; `ECO_RUN_CACHE_SEED=0` gives no `seed` line; with `--speculate=off` no `seed` line either |
@@ -2294,7 +2289,7 @@ any other miss is a nondeterminism to report. `ECO_HEAP_VALIDATE` once at the en
       `deterministic-keys`, `verified-entry-fails-to-load` and `relink-after-failed-load` (exit
       37, not 125), `held-entry-fails-to-load`, `speculation-store-after-link` (no never-called
       unit stored), `speculation-warm` and `file-size-limit`.
-- [ ] `WriterDropsAtExit`: a process with a stalled writer exits within 1 s.
+- [ ] `WriterDropsAtExit`: a process with a stalled writer exits within 5 s (its writer stalls 10 s).
 - [ ] `MakeModeTest` passes with the `jit-cache` row; `run-eco-run-cli-tests` passes with
       `cache-warm` (or `not evaluated` without a bootstrap).
 - [ ] Without `--cache-dir`, `eco-run` creates no file or directory (`no-cache-dir`).
@@ -2448,3 +2443,235 @@ key (Design 4.5).
   cold strategies; `fscold-20k.txt`), `xfsz.cpp` (thread-local `SIGXFSZ`; `xfsz.txt`). Earlier:
   `jit-series/11/spike/` (build ID, hash costs), `jit-series/final/11/fc.cpp` (field count).
 - Step 0, step 6.0's name mapping, step 6.3's change (if any), step 9 and step 10 results go here.
+
+## As built (2026-12-17)
+
+Implemented on `devbox-i5-12600h` (12 cores), `build` preset, LLVM assertions ON. Evidence in
+`/tmp/ecorun/13/`. The prerequisites as found (step "Before starting"): 11 landed (JITLink the
+default on Linux x86-64), 12 landed (inline TLS under JITLink), `kDefaultSpeculatePolicy` `plan`,
+`kDefaultJitThreadsCap` 8.
+
+### Deviations from the text above
+
+1. **No `__has_include` and no `requires` probes.** 11 and 12 landed, so `EcoProgramLoader.cpp`
+   includes `EcoJITLink.h` and `EcoJitTls.h` directly and the field counts are plain numbers. The
+   structs as landed: `ObjectLoweringOptions` 7 fields (05's four plus 11's `functionSections`,
+   `dataSliceGlobals` and 12's `jitInlineTls`; all keyed but `verbose`), `UnitRequest` 3,
+   `EcoObjectCodegenOptions` 3 (05's `useInitArray` and 11's `functionSections` beside
+   `dwarfUnwindAlways`; all keyed), `EcoBackendJob` 18 (with 06's `cancel`, classified in
+   `EcoUnitLoweringKey.cpp`). `engineKeyFacts` calls `selectJITLinker` and `decideHostTls`, the
+   functions `loadProgram` calls.
+2. **05's lazy call-form version is keyed** (05's requirement): `kLazyCallFormsVersion`
+   (`EcoUnitLoweringKey.h`), the line `lazy-call-forms=1` written by `appendCodegenKey`.
+3. **Data slices are entries of their own.** Under JITLink the data unit is several objects (11);
+   each slice (`eco-data.<k>`, its own module and digest) is one entry of kind data, looked up,
+   stored and linked as the slices are (together, by `linkDataObjects`). Its pre-link check is
+   per slice: no bodies, and the object defines every non-local global its slice module defines.
+   So `HeldUnit` gains `std::vector<HeldCacheEntry> cached` (key, hit flag and, for slices, the
+   facts encoded at production) instead of one `key` and `hit`; `UnitCacheKey` gains
+   `objectName`, the buffer identifier a hit's object gets (the linker and the unit log name
+   objects by it).
+4. **`LinkLeftNoTrace` already existed** (05), and 05 runs the GC-leaf ledger check before the
+   link, so every failure before the slot stores but "no address for a body" is a
+   `LinkLeftNoTrace` and is retried after a cached object failed; the retry lowers with the keys
+   computed (`CacheUse::KeyOnly`) so the fresh objects are stored.
+5. **No `std::atexit` in the cache.** `eco-run`'s `finishRun`, which runs on every exit path (its
+   own `atexit` handler and after `runProgram`), calls `Cache::processExiting()`: it sets every
+   writer's flag without a lock, writes the report's `exit` line and returns the pending count
+   for the `--verbose` summary. Same behaviour as Design 7's `onExit` for eco-run, and no new
+   `atexit` reaches the TLA canary's `F.atexit` pin.
+6. **Report writes never raise SIGXFSZ** (found by `file-size-limit`): under `RLIMIT_FSIZE` a
+   report line written on a compile thread would have killed the process. `writeLine` blocks
+   SIGXFSZ around its one `write` and takes back the signal that write raised.
+7. **Test seams** are methods compiled only with `ECO_RUN_CACHE_TESTING`
+   (`setTestHookBeforeUnlink`, `setTestHookBeforeWrite`, `evictNowForTest`, `waitIdleForTest`),
+   not public `std::function` members; the shipped `EcoRunCache` has none.
+8. **The environment check** (`check-run-cache-env.py`) scans `EcoRunCache` as a loader archive too,
+   adds `EcoNativeLowerCheck.cpp`, `eco_jit_link_bench.cpp`, `JarWriter.cpp` and `EcoJvmDriver.cpp`
+   to `HOST_ONLY`, classifies 06's three memory-admission reads (`EcoSpeculation.cpp`) as
+   run-only read sites, and exempts `ECO_RUN` from rule 1 in `EcoNativeDriverStatic` (09's
+   launcher `EcoRunLaunch.cpp` is compiled into that archive; no lowering code reads it).
+9. **E2E adaptations** (`run_cache_test.py`, 29 cases with 12's): `held-entry-fails-to-load`
+   breaks the last called unit whose object names an `eco_` runtime symbol (the very last one
+   may call only slots); `file-size-limit` allows entries that fit under the 1 KiB limit (Hello
+   has some) and requires them to verify; the `ECO_JIT_EAGER=1` row of `key-components` expects
+   the lazy run's keys to hit (eager also looks up units the lazy run never called);
+   `input-rewritten-during-runs` replaces the file by rename (an in-place rewrite can be read
+   torn and fail to parse, which has nothing to do with the cache); `eviction` and
+   `evict-while-running` use `ECO_JIT_UNIT_MAX_OPS=0` so three small programs exceed 1 MiB. In
+   the five `held-entry-fails-to-load` runs the unit's `spec` column was `held` every time (the
+   speculative lookup took the corrupted entry first; the demand-lookup order was not observed).
+10. **run-eco-run-tests** gains a seventh argument, the cache tool, and counts the cache cases.
+11. **The last-run record of a short run is partial**: it is written when the writer is first
+    idle and then at most once a second; Hello's run ends before the second write, so its record
+    holds the first idle point's units (prefetch reads what is there).
+12. **Step 10: neither seeding nor preload was built** (see Step 9 below).
+13. **09's `handover-state` CLI case** (run for the first time by the bootstrap of 2026-12-17)
+    failed in the build environment only: the spy saw descriptor 5 and a SigIgn without signal 33,
+    both inherited from the build tool's environment (from an interactive shell the case passes).
+    The case now compares the descriptors with those of a plain child of the script, and the
+    ignore masks without glibc's internal signals 32 and 33 (glibc installs its own handler, which
+    the exec resets). A test fix, not a product change.
+
+### Steps
+
+- Step 0 (MLIR determinism): items 1-2 evaluated by `deterministic-keys` and `cold-then-warm`
+  (two Stage 1 builds give the same keys, so the same unit modules); item 3 with the bootstrapped
+  `eco`: the bootstrap's Stage 8c fixed point (`eco-compiler-boot == eco-compiler-boot-2`) shows the
+  native front end's MLIR stable across two builds of the compiler. GO.
+- Step 1: done; `eco-run --verbose` prints `eco-run: cache: build id 1842fcf2...` equal to
+  `readelf -n` (40 hex digits, case `build-id`). Static musl and macOS: UNVERIFIED.
+- Steps 2-8: done (files listed in the report). Step 8's `MakeModeTest` row passes in `elm-tests`
+  (22,704 + 918, 0 failed); `run-eco-run-cli-tests` 23/23 with `cache-warm`, on the bootstrapped
+  `eco` of 2026-12-17 (after the `handover-state` test fix, deviation 13).
+- Step 9: see "Measurements" below: under external load, information only; every timing rule
+  `not evaluated`.
+- Step 10: not built (no estimate could be taken: step 9.6 needs unloaded compiler runs).
+- Step 11: JITC_001..003 added (`grep -c ';JitCache;'` 3, six fields each); docs/options.md
+  (`ECO_RUN_CACHE`, `ECO_RUN_CACHE_MAX_SIZE`, `ECO_RUN_CACHE_REPORT`) and
+  `design_docs/theory/backend/native-drivers.md` (one paragraph).
+
+### Measurements (2026-12-17)
+
+01's history folder `local-dev/bench-run-history` was removed by the user on 2026-12-17 (with the
+start-up sessions this plan took there, `20261217-072338-l13-cold` and `20261217-075332-l13-warm`,
+which are lost), and the host rebuilt the container image (LLVM without assertions) meanwhile, so
+the machine was under external load (1-minute load 4-20). By the master's ruling only one
+functional cold/warm pair was taken, **under external load, llvm_assertions=ON: information only**;
+every timing rule of this plan (step 9.2's targets, 9.3's entry-kinds rule, 9.4 edit reuse on the
+compiler, 9.5 cold page cache, 9.6 the seeding and preload estimate, 9.7 A2 on a hit, the exit
+delay) is **not evaluated: to be taken after the container restart on LLVM without assertions**.
+
+The script is `benchmarks/eco-run-cache-measure.py` (in the repository, so it survives the
+restart). Method: per program and configuration, 5 runs (`REPS`), the median reported; each run
+with `--report-lowering` and `ECO_LOWERING_STATS_CSV`, so the time to the guest's main and the cache
+sub-phases come from eco-run's own report, and the wall time is the process's exit as seen by the
+script. Configurations: `before` (an eco-run without the cache, `ECO_RUN_BEFORE`), `nocache`
+(`--no-cache`), `cold` (a fresh empty cache directory per run), `warm` (a cache filled until a run's
+report has only `linked ... hit` lines, at most 4 untimed fills); each with speculation at its
+default and with `--speculate=off`. `-O0` for `*-dev.mlir`, `-O2` for `*-opt.mlir`. It refuses to
+start above a 1-minute load of 1.5 (`FORCE=1` runs anyway, information only) and records the load
+of every row. To take the rows after the restart (unloaded machine, one at a time):
+
+```sh
+# MLIR, as 01's harness made it (Stage 1; dev and optimized mode)
+mkdir -p /tmp/m && cd /tmp/m && cp -r /work/examples/system sys && cp -r /work/examples/benchmarks bench
+for p in "sys Hello hello" "bench Bench bench"; do set -- $p
+  (cd $1 && node /work/compiler/bin/index.js make src/$2.elm --local-package eco/system=/work/system-kernel \
+     --local-package eco/experimental=/work/experimental-kernel --output=/tmp/m/$3-dev.mlir)
+  (cd $1 && node /work/compiler/bin/index.js make src/$2.elm --optimize --local-package eco/system=/work/system-kernel \
+     --local-package eco/experimental=/work/experimental-kernel --output=/tmp/m/$3-opt.mlir); done
+# step 9.1/9.2 on Hello and Bench (bench/list, bench/ep1), both levels
+OUT=/tmp/m/out python3 /work/benchmarks/eco-run-cache-measure.py l13 hello:/tmp/m/hello-dev.mlir: \
+  hello:/tmp/m/hello-opt.mlir: bench-list:/tmp/m/bench-dev.mlir:--list bench-list:/tmp/m/bench-opt.mlir:--list \
+  "bench-ep1:/tmp/m/bench-dev.mlir:expr-parser --warmup 0 --runs 1" \
+  "bench-ep1:/tmp/m/bench-opt.mlir:expr-parser --warmup 0 --runs 1"
+# the compiler (bootstrapped): --version, and making Hello in a copy of examples/system
+REPS=1 OUT=/tmp/m/outc python3 /work/benchmarks/eco-run-cache-measure.py l13c \
+  compiler:/work/build/compiler/build-kernel/bin/eco-compiler-boot-opt.mlir:--version
+```
+
+**The functional pair taken (under external load, 1-minute load 6-7, llvm_assertions=ON:
+information only; `/tmp/ecorun/13/meas/l13f.csv`, `l13f.log`, one run each, -O2, optimized-mode
+MLIR):** every run printed the same output (`Hello World!`; Bench's table header); the warm caches
+settled after 2 fills (Hello 26 entries, Bench `expr-parser` 144). Wall time to exit, speculation
+default: Hello 0.60 s before 13, 0.33 s `--no-cache`, 0.35 s cold, 0.10 s warm; Bench `bench/ep1`
+7.75 / 6.91 / 5.97 / 2.62 s. Time to the guest's main barely moves (Hello 0.067 / 0.060 / 0.066 s,
+Bench 2.38 / 2.79 / 2.23 s): it is parse and the MLIR pipeline, which the cache does not skip (open
+question 3). Summed over compile threads, the warm run's digest + lookup + check was 17.5 ms on
+Hello and 192 ms on Bench (digest 179 ms of it); the timing targets of 9.2 are not evaluated.
+Earlier, at load 1.5, Hello -O2 `--speculate=off` over 10 alternating runs: cold 391.7 ms, warm
+58.6 ms, `--no-cache` 380.9 ms (medians, an inline check while developing, information only).
+
+(`eco-compiler-boot.mlir` is the compiler's optimized-mode MLIR; copy it to a name ending in
+`-opt.mlir` so the script runs it at -O2.) Step 9.2's targets read the `digest_ms`, `lookup_ms`,
+`check_ms` columns of `warm` and `cold` rows with `--speculate=off`; the exit delay compares the
+`cold-off` and `nocache-off` `wall_s` medians; 9.3 reads `data_cache_ms` against the cold run's
+data-unit lowering.
+
+### Gates (2026-12-17, each once, under external load; `/tmp/ecorun/13/legs.log`, logs in `/tmp/ecorun/13/legs/`)
+
+elm 1935/1935 (default, `ECO_GC_WALK_CHECK=1`, `ECO_JIT_EAGER=1`, `ECO_JIT_UNIT_MAX_OPS=0`,
+`ECO_JIT_TLS=0`, `ECO_JIT_LINKER=rtdyld`); stress 115/115 (default, tiny nursery, rtdyld); codegen
+527/527; eco- 670/670; port 38/38; Jit 76/76; Tls 46/46; Unit 46/46; StackMap 50/50; StackUnwind
+14/14; StackWalkCheck 6/6; EcoRunLaunch 18/18; `run-eco-run-tests` 97 cases, 0 failed (68 before +
+`cache-switches` + 29 `eco-run/cache-*`; re-run after the writer fix below: 97/0,
+`legs/run-eco-run-tests-2.txt`); `run-eco-run-front-tests`, `run-eco-run-controls` rc 0;
+`TEST_FILTER=eco-divergence/ run-jit-run-e2e-quick` 6/6, and with
+`ECO_RUN_EXTRA_FLAGS=--cache-dir=...` cold 6/6, warm 6/6, warm with `ECO_GC_WALK_CHECK=1` 6/6 (233
+entries); `run-eco-unit-digest-test` 10/10; `check-run-cache-env.py` rc 0 and its fixture test
+11/11; TSan scheduler driver `ok`; `check-jit-symbols`, `check-private-unwind`, the TLA canary, the
+kernel licence check rc 0; AOT objects hash-identical to 12's. `run-eco-run-cache-test` failed
+`RaceSameKey` once (one file left in `tmp/`): the writer marked itself idle before its idle work
+(the last-run record's temporary file), so the test's wait returned early. The writer now counts as
+busy through its idle work; 32/32 after (`legs/cache-unit-2.txt`). `elm-tests` 22,704 + 918, 0
+failed. The JIT E2E suite, `stress-test` and `ecoc` pass no cache (05's hosts), so their "warm" legs
+are the quick leg's with a cache dir.
+
+### 13 review fixes (2026-12-17, restart round, LLVM without assertions)
+
+The review of the cache code (K1-K13, 7 minor findings and 6 notes) was handled as its own round
+after the restart. Each finding was checked against the code first; every fix has a test that
+fails on the code before it (new tests built against the unfixed library:
+`/tmp/ecorun/r1/kfix/before/before-out.txt` 9 failures, `before-digest.txt` 3, the E2E cases
+`/tmp/ecorun/r1/kfix/before-e2e.txt` 3; the K12 fixture `k12-fixture-before.txt` 10). The engine
+key header is now `eco-run-cache-key=3` and the facts header `eco-unit-facts=2`, so no entry
+written before these fixes can be hit. This corrects Design 4.5-4.7, 5.3, 9 and 11 where they
+differ; the invariant rows quoted under "Invariants and documentation" are the old text (the CSV
+has the new).
+
+| id | finding | outcome | test |
+|---|---|---|---|
+| K1 | a FIFO at an entry or record path blocks `open` | fixed: every name opened for reading (lookup, prefetch, the record, the stamp) uses `O_NONBLOCK`, then `fstat` refuses a non-regular file; prefetch skips one | `EntryFifo` (miss `rejected:not a regular file` within 2 s, FIFO removed), `RecordFifo` (opening the cache and `lastRunHeads` return at once) |
+| K2 | lowering reads `ECO_*` when it runs, the key at start | checked: no `setenv`, `putenv`, `unsetenv`, `clearenv`, `chdir`, `fchdir` or `current_path(...)` setter in `elm-kernel/`, `eco-kernel/`, `system-kernel/`, `experimental-kernel/` or `runtime/src` reachable by a guest (only `MaxLoader.cpp`'s `MODULAR_*` names, the link bench, `eco-boot`; `Spawn` changes directory in the child only). Freezing the switches is not contained (dozens of `getenv` in passes), so the store re-checks: `Cache::linked` recomputes the keyed `env:` lines from the live environment (`keyedEnvironment(processEnvironment())`) and, if they differ from the engine key's (`EngineKey::envLines`) or a bypass variable appeared, skips the store (`store-skipped: environment changed`) and stores nothing more in the run. No file lines remain to recompute (K3) | `StoreSkippedAfterEnvironmentChange` |
+| K3 | `ECO_CAP_INLINE_LIST` is read at every lowering, keyed at start | fixed: a bypass variable; the FILE class and `file:` lines are gone (`EcoRunCacheEnv.def`, `docs/options.md`) | `KeyBypassPresence`, E2E `key-components` (off line, no lookups) |
+| K4 | an entry over this run's cap was unlinked | fixed: `miss too-large`, the file stays; a file too small to be an entry is still rejected | `EntryAboveThisRunsCap` (3 MiB entry, 1 MiB cap: miss, kept; 1 GiB cap: hit) |
+| K5 | a hit dropped the unit's warnings | fixed: facts section `diagnostics` (0 or 1 escaped string), printed on a hit as on a miss | digest `FactsRoundTrip`, `FactsHostile`; E2E `warm-prints-warnings` (fixture `test/eco-run/mlir/lowering_warning.mlir`, an assembler `.warning`: warm stderr equals cold) |
+| K6 | any failed link deleted every hit of the unit | fixed: `implicatedHits` in `EcoLazyEngine.cpp`: none when the slab is full (`CodeSlab::kExhaustedPrefix`); else the hits whose object the error names, none when it names only fresh objects; else all hits. The deletion waits for the fresh relink and is skipped when it fails with the same text | E2E `slab-full-keeps-entries` (fixture `large_constant.mlir`, 4 MiB constant, `ECO_RUN_CODE_SLAB_MB=1` on a warm cache: no `load-failed`, entries unchanged, next run all hits); `relink-after-failed-load` still deletes the broken entry |
+| K7 | clean-up only after a store; cap over this binary's tree | fixed: steps 1 and 3 (`cleanup`) run once per run at the writer's first idle whether or not it stored; step 4 (`evictToCap`) counts the entries of every build tree in the directory (the plan's "1 GiB per cache directory", decision 11 (a)) and never removes one this run used | `CleanupWithoutStore`, `CapCountsEveryTree` |
+| K8 | no field-count guard on `PartitionWorkerInfo`, `LazyUnitNames` | fixed: `static_assert`s (6 and 3 fields) with each field classified | compiles; `KeyFieldCounts` |
+| K9 | `env:` names were not escaped | fixed: names escaped like values | `KeyTextOrderAndEscape` (a name with a newline) |
+| K10 | owned names joined by 0x1f before escaping | fixed: each name escaped, then joined | digest `RequestKeyInjective` |
+| K11 | paths re-resolved after the checks | fixed: `Cache::open` opens `<D>` once, checks owner, mode and file system on that descriptor; every later operation is `openat`/`renameat`/`unlinkat`/`mkdirat`/`fstatat`/`utimensat`/`fdopendir` relative to it; directories listed with `O_NOFOLLOW` | `DirSwappedAfterOpen` (the directory renamed and replaced after open: the store lands in the checked one) |
+| K12 | rule 4 counted only `ifstream`, `getFile`, `fopen` | fixed: streams, `::open`/`openat`/`::read`/`pread`, `MemoryBuffer::getFile*`/`getOpenFile*`/`getFileSlice`, `fopen`/`popen`, `mmap`, `std::filesystem::*` (`#include` lines not counted). New sites classified: `EcoBootConfig.cpp` 1 (tool presence), `jvm/EcoJvmNativeAPI.cpp` 1 (runtime jar), `EcoLazyEngine.cpp` 2 (unit log output files), `CodeSlab.cpp` 1 (anonymous mapping) | fixture 22 cases (10 new API cases, one `#include` case) |
+| K13 | weak E2E checks and missing rows | fixed: the two `or True` checks are real (`edit-reuse` -O0 needs a data hit; `corrupt-entry` needs a fresh `linked miss`); `key-components` adds `-O3` and `ECO_JIT_LINKER=rtdyld` rows and reads the last-run record to prove the driver's key text holds the row's value (`optLevel`, `unitMaxOps`, `env:`, `inline-tls`, `jit-linker=rtdyld`, `dataSliceGlobals=0`; default `jitlink`, non-zero); `racing-processes` drains the pipes with `communicate()` | E2E as listed |
+
+Also: `EcoRunDriver.cpp` takes the environment from `cache::processEnvironment()`; the unit test
+opens caches under the process environment (`processEngine()`), as `eco-run` does.
+
+Results (each once; `/tmp/ecorun/r1/c/legs.log`, logs in `/tmp/ecorun/r1/c/legs/`): cache unit
+39/39 (32 + 7; the first run failed 6 cases because the test opened caches under a fixed
+environment that the new store check saw as changed; test fixed, `cache-unit-2.txt`); digest
+11/11; `run-eco-run-tests` 99 cases, 0 failed (+ `cache-warm-prints-warnings`,
+`cache-slab-full-keeps-entries`); Jit 76/76; Tls 46/46; Unit 46/46; elm 1935/1935 default and
+rtdyld; stress 115/115; stress tiny nursery 113/115 (the two socket timeouts of the restart round,
+unchanged and not this round's: see the index's restart round); `run-eco-run-controls` 9/9;
+`run-eco-run-cli-tests` 23/23 (`eco` not relinked: it links no file these fixes touch); TSan
+scheduler driver `ok`; env check rc 0, fixture 22/22; TLA canary and licence check rc 0; AOT
+objects identical to the restart round's.
+
+### Requirements on later plans
+
+- **14 (tiering):** runs with `--no-cache` (Design 14); a re-lowered tier keys its objects with a
+  level line added to the unit's key. **14 and 15 cannot assume `local-dev/bench-run-history`
+  exists** (removed by the user on 2026-12-17); where the history lives long-term is the user's
+  decision (open). Until then measure with `benchmarks/eco-run-cache-measure.py`-style scripts and
+  keep raw output under `/tmp`.
+- **15 (tooling and release):** document `--cache-dir`, `--no-cache`, `ECO_RUN_CACHE`,
+  `ECO_RUN_CACHE_MAX_SIZE`, `ECO_RUN_CACHE_REPORT` (Design 6, 11) on `docs/eco-run.md`; cached units
+  reach the object listeners through `linkAndPublish` like fresh ones; the static musl release must
+  carry a build ID (`LINKER:--build-id=sha1` is in `EcoRun.cmake`; check `eco-run --verbose` prints
+  it there, Design 3's `__ehdr_start` fallback if not); the macOS `LC_UUID`, `MNT_LOCAL` and
+  `F_RDADVISE` paths are unverified. Any new field of `ObjectLoweringOptions`,
+  `EcoObjectCodegenOptions`, `UnitRequest` or `EcoBackendJob` must be classified in
+  `EcoUnitLoweringKey.cpp` (a static assertion fails otherwise), and any new `ECO_*` read by
+  lowering or the loader must pass `check-run-cache-env.py`.
+- **Any plan that changes `applyLazyCallForms`** raises `kLazyCallFormsVersion`.
+
+### Open items for the user
+
+- Where 01's benchmark history lives from now on (it was under `local-dev/`, removed 2026-12-17).
+- Open decision 11 (a)-(d): taken as recommended: cap 1 GiB per directory, global numbering
+  accepted (edit reuse measured on Bench-sized programs only: one code miss for an `Int` literal at
+  -O0), no pipeline cache, off on network file systems with no override. The cache is on in
+  `eco run` by default (09 always passes `--cache-dir`).

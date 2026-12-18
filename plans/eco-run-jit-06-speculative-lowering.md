@@ -1,6 +1,7 @@
 ---
-status: not-started
-updated: 2026-12-15
+status: partial
+updated: 2026-12-18
+remaining: "LZ-S on hello/run (plan 1.08 dev / 1.17 optimized, refs 1.21 / 1.49; bar 1.10; stop rule, breakdown reported); compiler rows (bootstrap); full gate and ECO_HEAP_VALIDATE on the user's go"
 ---
 
 # `eco run` JIT 06: speculative background lowering
@@ -85,7 +86,7 @@ on the demand thread, while the mutator is parked in the resolver, in M33f's ord
 |---|---|---|
 | types (LLVM-free, `EcoJITTypes.h`) | `enum class eco::jit::SpeculatePolicy : uint8_t { Default, Off, Plan, Refs }`; `enum class eco::jit::LowerReason : uint8_t { Start, Eager, Demand, Speculative }`; `speculatePolicyName`, `parseSpeculatePolicy` | 07, 13, 15 |
 | scheduler extension (05's `EcoUnitScheduler.h`, edited) | `UnitState::Held`; `WorkKind::{Publish, Speculative}`; `UnitScheduler::Lower`, `Publish`, `LowerOutcome`, `LowerResult`, `SpeculationOptions`; `UnitScheduler::seedSpeculation`; `kDefaultJitThreadsCap` (value set by SP-2, still defined only here) | the engine; 13 (seeding) |
-| speculation support | `runtime/src/jit/EcoSpeculation.{h,cpp}`: `kDefaultSpeculatePolicy` (`Plan`), `kDefaultSpeculationHeldBytes`, `kSpeculativeNice`, `kSpeculationMemoryFloor`, `kSpeculativeJobBytes`, `resolveSpeculatePolicy`, `speculativeThreadCount`, `availableMemoryBytes`, `setSpeculativePriority` | the engine, the loader |
+| speculation support | `runtime/src/jit/EcoSpeculation.{h,cpp}`: `kDefaultSpeculatePolicy` (`Refs` since 2026-12-17, U10; `Plan` before), `kDefaultSpeculationHeldBytes`, `kSpeculativeNice`, `kSpeculationMemoryFloor`, `kSpeculativeJobBytes`, `resolveSpeculatePolicy`, `speculativeThreadCount`, `availableMemoryBytes`, `setSpeculativePriority` | the engine, the loader |
 | engine (05's `EcoLazyEngine.h`, edited) | `HeldUnit`; `LazyEngine::produceHeld`, `publishHeld`, `seedSpeculation`; `currentLoweringReason()`; `absorbSpeculativeFatal(const char *reason)`; `installDefaultFatalHandlers(llvm::StringRef prefix)`; `LazyEngineOptions::{speculate, speculationHeldBytes}`; `LazyTotals` fields (Design 13) | 07, 13, 15 |
 | loader (05's, edited) | `LoadOptions::speculate`; `applyLoadFlags` accepts `--speculate=<p>` | 07, 10 |
 | lowering (05's, edited) | `eco::lowerUnitModule(unitModule, request, const std::atomic<bool> *cancel = nullptr)`; `EcoBackendJob::cancel`; `eco::LoweringCancelled` (`EcoObjectLowering.h`) | 12, 13 |
@@ -549,6 +550,8 @@ is a link failure of that unit, as on demand: the object is the same bytes.
 - Seeds sit above every anchor.
 - The graph is built on thread 1 at `markMainStarted`, so it costs the time to `main` nothing.
   Until it exists, `refs` takes nothing.
+- (2026-12-18) The graph `refs` follows is no longer `buildUnitRefs` itself: see "Wrappers
+  transparent, calls beyond the first step (2026-12-18)" at the end of this plan.
 
 ### 6. Threads
 
@@ -1308,7 +1311,7 @@ described (U11). The text below is kept as the record.
 
 | plan | requirement |
 |---|---|
-| 07 | **Fatal handlers:** `fatalLlvmError` and the bad-alloc handler call `eco::jit::absorbSpeculativeFatal(reason)` before any output or exit (only 15's `noteCrashReporterParked` slot note may precede it) (it never returns on a speculative job); drop the ` (speculative)` tag from the fatal line (a speculative fatal never reaches it) and the table row that names it; no handler path calls `exit`. **Options:** `--speculate=off\|plan` (`refs` only if 06 step 11 kept it) into `LoadOptions::speculate`; the `--verbose` lines of 07's table (`off (platform)`, `off (eager)`, `off (one compile thread)`, `off`, `plan`), plus, at exit, `eco-run: speculative lowering failed for <k> units (lowered on first call)` when `specFailed + specFatal > 0`. **Report:** the five rows from `lazyTotals()`. **Sessions:** SP-1, SP-3 and SP-4 on the compiler with `compare.py rules --sp-off/--sp-plan[/--sp-refs]`, SP-2 with `--sp-threads` on `compiler/self` (M35r); if the compiler's verdict differs from 06's, change `kDefaultSpeculatePolicy` or `kDefaultJitThreadsCap` and record why; LZ-L and LZ-S on the compiler with the defaults |
+| 07 | **GC counts (06's acceptance 9, not evaluable through `ecoc`, which prints no GC statistics):** in 07's session, run Bench `expr-parser --warmup 0 --runs 1` (`bench/ep1`) and `expr-parser=50000 --warmup 0 --runs 1` (`bench/ep`) under `eco-run -O0` and `eco-run -O2`, each once with `--speculate=off` and once with the default (`plan`), default threads, on the `build` preset (exit statistics on); from each run's `=== GC Statistics ===` block on stdout take `Major GC cycles` and `Objects promoted`; acceptance holds if the major count is equal between `off` and `plan` for each probe and level, or each difference is explained (record the eight pairs in 07's results). **Fatal handlers:** `fatalLlvmError` and the bad-alloc handler call `eco::jit::absorbSpeculativeFatal(reason)` before any output or exit (only 15's `noteCrashReporterParked` slot note may precede it) (it never returns on a speculative job); drop the ` (speculative)` tag from the fatal line (a speculative fatal never reaches it) and the table row that names it; no handler path calls `exit`. **Options:** `--speculate=off\|plan` (`refs` only if 06 step 11 kept it) into `LoadOptions::speculate`; the `--verbose` lines of 07's table (`off (platform)`, `off (eager)`, `off (one compile thread)`, `off`, `plan`), plus, at exit, `eco-run: speculative lowering failed for <k> units (lowered on first call)` when `specFailed + specFatal > 0`. **Report:** the five rows from `lazyTotals()`. **Sessions:** SP-1, SP-3 and SP-4 on the compiler with `compare.py rules --sp-off/--sp-plan[/--sp-refs]`, SP-2 with `--sp-threads` on `compiler/self` (M35r); if the compiler's verdict differs from 06's, change `kDefaultSpeculatePolicy` or `kDefaultJitThreadsCap` and record why; LZ-L and LZ-S on the compiler with the defaults |
 | 09 | none |
 | 10 | legs (M35n): `spec-off` (`--speculate=off`) and `spec-plan` (`--speculate=plan --jit-threads=<CPUs>`), with `ECO_JIT_UNIT_MAX_OPS=0` folded into the `spec-plan` leg (10 runs no separate cap-0 speculation leg); run `jit_spec_failure_called.mlir` and `jit_spec_failure_uncalled.mlir` as the B2 controls `spec-called` and `spec-uncalled` in the series gate |
 | 11 | `linkObject` takes an object lowered earlier on another thread (ownership moves with the `MemoryBuffer`); every link after `main` is on the demand thread while the mutator is parked |
@@ -1319,3 +1322,593 @@ described (U11). The text below is kept as the record.
 | 08 | none beyond 05's: compile threads may run MLIR and LLVM while a GC walk runs; `JitCode` ranges are added and removed only in `LazyEngine::start()` / `~LazyEngine()`, and links, which never change them, happen only while the mutator is parked |
 | 01 (landed earlier) | none (M29); step 8 edits the harness. Requests while 01 is a plan: replace D-7's SP-1 to SP-3 rows with Design 11's SP-1 to SP-4; drop `spec15.py`, `bench/all` and the "06 step 8 item 2" request; the Probe field `out_filter` for Bench |
 | 05 (landed earlier) | none (M29); steps 2-6 edit 05's code. Request while 05 is a plan: none beyond the names above |
+
+## As built (2026-12-16)
+
+Implemented on `devbox-i5-12600h` (12 cores, 1 thread per core, no cgroup CPU or memory limit),
+LLVM assertions ON: every time below is `llvm_assertions=ON`. Evidence in `/tmp/ecorun/06/`.
+
+### Deviations from the text above
+
+1. **Per-job cancellation flags.** Design 9 sets one `cancel_` for every speculative job. Each
+   compile thread has its own flag instead, and `finishForExit` sets it only for a running
+   speculative job that no first call has joined: a joined job finishes and is published by
+   thread 0 as a *continuation* (an item already counted in flight, which thread 0 takes even
+   after `finishForExit` started), so `finishForExit` still returns only after the unit a waiting
+   call needs is published (05's `JitLazy/Exit` semantics). A first call after `finishForExit`
+   never joins (it sees `closing_`).
+2. **A failed or absorbed speculative job a first call joined** is handed to thread 0 as a
+   `Demand` continuation (lowered again there), as Design 3's table says, without leaving flight.
+3. **`lowerUnitModule`'s `cancel` is its fourth parameter**, after 05's `stats` (05 added `stats`
+   third); `UnitRequest` is unchanged.
+4. **Diagnostics are buffered in `LoweredUnit::diagnostics`**, not in a separate
+   `HeldUnit::diagnostics`: `HeldUnit` is `{LoweredUnit lowered; uint64_t bytes}`, and
+   `publishHeld` prints `lowered.diagnostics` just before the link. LLVM warnings and remarks
+   and MLIR non-error diagnostics of the unit's thread go there. A unit whose lowering fails (on
+   demand: 125) prints only the one failure line.
+5. **`effectiveJitThreads(requested, cpus)`** gains the CPU count; the loader passes
+   `availableCpuCount()` (Elm::gc::availableCpus), the scheduler's TSan build stays LLVM- and
+   runtime-free. `availableCpuCount()` is new in `EcoSpeculation.h`.
+6. **`LoadOptions::speculationHeldBytes`** (0: the default) carries `LazyEngineOptions::
+   speculationHeldBytes` through the loader (`JitSpec/Budget` uses it). `LinkedProgram` gains
+   `speculate` and `speculativeThreads` (07's `--verbose` lines). `LazyEngine` gains
+   `speculatePolicy()` and `speculativeThreads()`.
+7. **`parseSpeculatePolicy` takes `std::string`.** `Refs` was added in the step 10/11 round
+   (below).
+8. **Without speculation the 05 thread rule stays.** With policy `off` (or S = 0) every compile
+   thread still takes first calls after `main`, exactly as in 05; only while speculating does
+   thread 0 alone serve them.
+9. **`unitBegins`/`unitEnds` bracket each unit of work on a thread**: a demand unit's lowering and
+   publication together (as in 05), a speculative job's lowering, and a held unit's publication
+   on thread 0 separately (15 sees both threads).
+10. **The `spec` row's `request_s` equals its `start_s`** (a speculative thread takes a unit and
+    starts it at once); a speculative job writes neither the request time nor the tid of the
+    unit, so a call row keeps the first call's (review point 8).
+11. **`ExitWait`** (new): `UnitScheduler::finishForExit` returns what the `exit` row needs (jobs
+    waited for, held bytes dropped, the wait). `SpeculationNote` and
+    `UnitScheduler::speculationNote(u)` give a call row's `spec` value. `setAfterExitHandler` is
+    the review's F7.
+12. **`JitSpec/Admission`** is tested on the scheduler (`UnitScheduler: admission false stops
+    speculation`): the engine's admission reads the machine's memory and has no test hook (M8).
+13. **Codegen fixtures pass flags through two variables** (`ECO_RUN_SPECULATE=plan
+    ECO_RUNNER_FLAGS=--jit-threads=4`): the harness's `env` takes one word per value.
+    `CHECK-NOT` in that harness is global, so "exactly one line" is checked as "the line, and no
+    `LLVM ERROR`, and no `main() returned`".
+14. **`jit_spec_system_exit.mlir` is generated** by `gen_many_units.py --system-exit`.
+15. **S is half the other compile threads** (SP-4's fallback, step 9.7):
+    `speculativeThreadCount` = `min(max(1, (T - 1) / 2), availableCpus - 1)`, so 3 at the default
+    T = 8. With T - 1 (7) SP-4 failed (1.979).
+16. **Step 10 (`refs`) was built in a second round (2026-12-17), kept as a selectable policy, and
+    `plan` stays the default although SP-1 chose `refs`:** the master's ruling, because the
+    default is the user's (U10). See "Step 10/11 round" below. (The first round had left it
+    unbuilt; that was not a reason the plan accepts.)
+17. **Acceptance 9 (major GC counts) not evaluated:** `ecoc -emit=jit` prints no GC statistics and
+    `ECO_GC_EVENT_LOG` recorded only its populate job there (`/tmp/ecorun/06/gc/`); the comparison
+    needs a host that installs the exit statistics (07's `eco-run`).
+18. **Step 0's session `s15-pre` was not recorded:** `s15-off` (step 9) is the same engine with
+    speculation off, which is 05's behaviour (deviation 8), measured once on the same tree.
+
+### Review of 05's engine, taken in (master's message, 2026-12-16)
+
+The findings and fixes are in 05's "As built", subsection "Review fixes". The review's list of
+what 06 must be careful about, point by point:
+
+1. W^X window: speculative objects stay unlinked until their first call (Design 2); every link
+   after `start` must hold `MutatorParked` (F2), which only `resolve` does.
+2. No speculative path takes `linkMutex_`, ORC's session lock, the slab's mutex or the stack map
+   writer lock: `lowerUnit` runs stages 1-2 only; the symbol check, ledger, link, `addSection`,
+   initialisers and slot stores run in `publishUnit` on thread 0 (Design 2).
+3. Failure semantics: a speculative failure takes the non-reporting path in `lowerUnit`
+   (`LowerResult::Failed`, the unit back to NotStarted and speculation-failed), separate from
+   `reportFailure`. A speculative job never links, so F1's relink case does not arise from it.
+4. States: `Held`; a demand of a unit a speculative job lowers joins it (no second lowering); a
+   demand never queues behind speculative work, because thread 0 never speculates and takes
+   `Publish` before `Demand` items.
+5. Exit and fork: `finishForExit` cancels non-joined jobs (cancellation points in
+   `lowerUnitModule` and the backend), waits, and keeps compile threads blocked; the before-exit
+   hook runs it on `System.exit` and `eco_terminate_process`. No production path forks
+   (SYS_007): no child ever runs with a compile thread's locks.
+6. Locks the mutator needs (the M33e audit, below): a speculative job writes nothing on stdio
+   (diagnostics are held; the unit log uses `write(2)` on its own descriptors), and the mutator
+   takes only the scheduler's mutex, held briefly by compile threads and never across a job.
+7. Coherence: slot stores only in `linkAndPublish`, while the mutator is parked; its `cpuid`
+   after `demand` returns still covers them.
+8. Unit-log fields: a speculative job writes only `startNs`/`loweredNs`, never the unit's
+   request time or tid (deviation 10).
+9. Determinism: `produceHeld` and the demand path give the same bytes (`JitSpec/SameBytes`, every
+   unit at -O0 and -O2; on Bench `bench/ep` `objects.csv` hashes equal under `off` and `plan`);
+   the ledger check stays in `linkAndPublish`.
+10. The shared `MLIRContext`: F8's check in `LazyEngine::create`; step 4.5 measured that stages
+    1-2 after `main` do not use MLIR's thread pool (312 `StdThreadPool::grow` calls with and
+    without the run after `main`).
+
+### M33e audit of a speculative job (Design 10)
+
+A speculative job runs while the mutator runs Elm code and collects. What it touches:
+
+- the frozen LLVM-dialect module, read only (`cloneUnitModule` walks it and builds a new module);
+- the shared `MLIRContext`: the uniquer's internal locks while it creates types, attributes and
+  operations (multithreading enabled, every dialect loaded, F8), and the diagnostic engine's
+  handler, registered once before the threads start; the mutator and the collector never use it;
+- its own `LLVMContext`, `TargetMachine` and pass managers; LLVM's global registries
+  (`TargetRegistry`, the pass registry with its own lock, `cl::opt` values) read only; the
+  GC-strategy registry read only; `LoweringStats` and the opt-pass timer mutexes only when those
+  statistics are on (never under `eco-run` by default);
+- `malloc` (shared with the mutator: an arena lock is held only inside one allocation and never
+  waits for the mutator);
+- the scheduler's mutex, briefly, to take a unit and to report its end; the engine's `held_` slot
+  of its unit and the unit's timing atomics; the unit log's descriptors (`write(2)`).
+
+It never calls the Elm allocator or reaches a safepoint (`JitLazy/NoGcInResolve` covers the engine
+and scheduler objects), never takes `linkMutex_`, the slab's mutex, ORC's locks, libunwind's
+registration, or the stack map's writer lock, and does not touch `StackMap` (sections are added
+at link time). So the mutator never waits for a speculative thread except on the scheduler's
+mutex for the duration of a queue operation, a collection never waits for one, and a parked
+(absorbed-fatal) thread holds at most MLIR- or LLVM-internal state that no demand job shares except
+the MLIRContext (Risks row 6).
+
+### Decision record (2026-12-17)
+
+Sessions (`local-dev/bench-run-history/startup/devbox-i5-12600h/`, all `llvm_assertions=ON`,
+started at load below 1.0): `20261216-233514-s15-off`, `20261216-234832-s15-plan` (S = T - 1),
+`20261217-000918-s15-plan2` and `20261217-002239-s15-default` (S = (T - 1) / 2),
+`20261217-000208-s15-t8`, `20261217-000515-s15-t12` (S = T - 1). Rules:
+`/tmp/ecorun/06/s9-rules.txt` (first round) and `s9-rules2.txt` (after the fallback), from
+`compare.py rules --lazy-engine=ecoc-lazy --eager-engine=ecoc-eager --sp-off=...-s15-off
+--sp-plan=...-s15-plan2 --startup=...-s15-default --sp-threads=...-s15-t8,...-s15-t12`.
+
+| rule | first round (S = 7) | after the fallback (S = 3) |
+|---|---|---|
+| SP-1 | none: (a) and (b) hold, (c) fails on `bench/list` optimized (3.089 s against a bar of 3.089 s) | **plan** (a), (b), (c) hold; Q = 12.196 s |
+| SP-2 | cap 8 (E 104.54 s at T = 8, 104.00 s at T = 12; peak RSS 0.68 / 0.73 GiB) | not re-run (the cap is unchanged by S) |
+| SP-3 | PASS, longest exit wait 0.033 s | PASS, 0.004 s (default session 0.029 s) |
+| SP-4 | **FAIL**: mu(plan) / mu(off) = 1.979 | **PASS**: 1.149 (57.5 against 50.1 us per op) |
+| LZ-L (Bench) | every work probe passes | every work probe passes: lazy / eager 0.93, 0.92 (`bt`), 0.96, 0.89 (`ep`), 0.63, 0.43 (`ep1`), dev / optimized |
+| LZ-S | (needs the default session) | `bench/list` PASS (0.50, 0.30); `hello/run` **FAIL** (1.19 dev, 1.25 optimized; bar 1.10) |
+
+Constants: `kDefaultSpeculatePolicy` = `plan` (SP-1); `kDefaultJitThreadsCap` = 8 (SP-2, T = 16
+and 24 exceed this machine's 12 CPUs); `kSpeculativeJobBytes` = 32 MiB (step 9.3: eager Bench -O2
+`-jit-load-only` peak RSS 411,600 KiB at T = 1, 519,624 KiB at T = 8: 2 x 105.5 MiB / 7 = 30.1
+MiB); `kDefaultSpeculationHeldBytes` 256 MiB and `kSpeculationMemoryFloor` 1 GiB unchanged (no
+measurement reached either). S = `max(1, (T - 1) / 2)` (SP-4 fallback).
+
+Pauses by the `spec` column of `call:` rows (Design 2, for a later "link ahead" decision), every
+`ecoc-lazy` unit log of the default session: `held` 416 calls, median 0.123 ms (max 0.709 ms);
+`joined` 20, median 11.3 ms; `none` 1,066, median 2.49 ms (max 367 ms).
+
+Other acceptance numbers: byte identity, `bench/ep` -O0 and -O2, 243 and 145 linked units, all
+`sha256` equal between `off` and `plan` (acceptance 4). No unit lowered twice in the 40 unit logs of
+the `plan` session, no speculative failure (acceptance 8). Peak RSS `bench/ep` -O2 lazy default
+712,532 KiB against `ecoc-eager` 705,244 KiB at the same T (1.010; acceptance 7, bar 1.10). The
+JIT E2E suite with the first build (S = T - 1): 105.82 s against `ECO_RUN_SPECULATE=off` 99.53 s
+(1.063; acceptance 3, bar 1.10); with the final build (S = (T - 1) / 2) 97.00 s (0.975 of off's).
+
+**Stop rule (acceptance 5).** LZ-L passes on every Bench work probe in both modes; LZ-S passes on
+`bench/list` and fails on `hello/run` (lazy 0.090 / 0.188 s against eager 0.076 / 0.150 s), as it
+did in 05 (1.91 / 2.52 there; speculation brought it to 1.19 / 1.25). Hello's run is 32 (dev) and
+23 (optimized) serial first calls of small units while eager lowers its whole program on 8
+threads before `main`. Levers, in the plan's order: the thread cap does not apply (LZ-L passes);
+`refs` (not built) would lower Hello's next callees first; 05's per-unit fixed cost (about 0.6 ms
+at -O0, 1.5 ms at -O2 per unit, 05 step 13.3); a larger unit cap. Reported to the master.
+
+### Legs (acceptance 2)
+
+Each once, `/tmp/ecorun/06/legs/` (first build, S = T - 1) and `/tmp/ecorun/06/legs2/` (final
+build): `test --filter elm` 1933/1933 default, `ECO_RUN_SPECULATE=off`, `--speculate=plan
+--jit-threads=4`, the same with `ECO_JIT_UNIT_MAX_OPS=0`, `--eager`, `ECO_JIT_EAGER=1`, cap 0;
+`stress-test -n 10` 115/115 default, off, `--jit-threads=12`, eager, cap 0, a 256 KiB nursery;
+`--filter codegen` 527/527 default, `ECO_JIT_EAGER=1`, off; `eco-` 668/668; `port` 37/37; `Jit`
+30/30; `Unit` 38/38; `StackMap` 49/49; `BeforeExitHook` 3/3; `program-start` 11/11;
+`RuntimeSymbolMap` 8/8; `EcoSplitUnitModule` 2/2; `jit-scheduler-tsan` ok, no ThreadSanitizer
+warning. Final build: elm, stress (default and 12 threads), codegen, eco-, port, Jit, Unit,
+StackMap all green. AOT objects hash-identical to step 0 (`/tmp/ecorun/06/aot/`).
+
+## Step 10/11 round (2026-12-17)
+
+Master ruling: build step 10 as written, decide step 11 strictly by SP-1, keep `plan` as the
+default whatever SP-1 says (the default is the user's, U10), and measure where Hello's lazy time
+goes. Evidence in `/tmp/ecorun/06/` (`r10-*.txt`, `legs3/`, `legs4/`, `s10-rules.txt`,
+`hello/`).
+
+### What was built
+
+- `eco::buildUnitRefs(facts, plan)` (`EcoUnitPlan.{h,cpp}`): per unit, the ascending units its
+  members call, take the address of, or name through global initialisers, transitively (05's
+  `referencedUnits`, one builder; the unit log's `refs` column now uses it). It takes the split
+  facts rather than the module (deviation from Design 5's `buildUnitRefs(module, plan)`: the facts
+  are the module's graph, built once).
+- `SpeculatePolicy::Refs`; `--speculate=refs` (`applyLoadFlags`, error `--speculate expects off,
+  plan or refs`) and `ECO_RUN_SPECULATE=refs` (error `expected off, plan or refs, got '<v>'`).
+- Scheduler (`EcoUnitScheduler.{h,cpp}`): `SpeculationOptions::buildRefs` (the graph is built on
+  speculative thread 1 once after `main`, without the mutex; until then `refs` takes nothing);
+  `UnitScheduler::noteReferences(anchor, depth, unit, refs)` and a binary heap ordered by anchor
+  descending, depth ascending, unit id ascending; the scheduler offers a unit's references itself
+  when it is published (depth 1, anchor the ordinal of the first call that published it, start-up
+  units 0; units published before the graph exists are replayed) and when a speculative job ends
+  Held (its anchor, depth + 1). Seeds stay above every anchor. `finishForExit` clears the heap.
+- Binding points, rechecked: the graph is built and the heap kept under no lock but the
+  scheduler's (the build itself runs without it); no speculative path links or takes
+  `linkMutex_`, ORC's or the stack map's locks (unchanged `lowerUnit`); every lowering still
+  starts from NotStarted under the mutex (no double lowering: `JitSpec/RefsRun` checks the unit
+  log, the TSan driver's refs rounds count lowerings); thread 0 never speculates, so the new
+  order cannot delay a first call; objects are the same bytes (the policy only orders jobs).
+- Tests: `JitSpec/RefsGraph` (main's unit refers to `@g`'s through an eval-descriptor global),
+  `JitSpec/RefsRun` (policy refs on `many_units_2000.mlir`: exact result, no unit lowered twice),
+  the TSan driver's refs rounds (2, 3 and 8 threads, a seeded random graph, early exits).
+
+### Suites with `ECO_RUN_SPECULATE=refs` (each once, `legs3/`)
+
+elm 1933/1933 (98.29 s), stress 115/115, codegen 527/527, Jit 32/32, Unit 38/38; TSan driver
+`ok`, no warning (`r10-tsan.txt`).
+
+### Sessions and SP-1
+
+`s15-off` and `s15-plan` were recorded before the SP-4 fallback and the `kSpeculativeJobBytes`
+change, so all three were recorded again on the current build, in one sitting, load below 1.0 at
+each start: `20261217-010504-s15-off-r2`, `20261217-011809-s15-plan-r2`,
+`20261217-013130-s15-refs-r2`. `compare.py rules --lazy-engine=ecoc-lazy
+--eager-engine=ecoc-eager --sp-off=...-off-r2 --sp-plan=...-plan-r2 --sp-refs=...-refs-r2
+--startup=...-refs-r2` (`s10-rules.txt`):
+
+| | plan | refs |
+|---|---|---|
+| (a) outputs equal off's | holds | holds |
+| (b) LZ-L, every Bench work probe both modes | holds (0.42-0.98 x eager) | holds (0.31-0.97 x eager) |
+| (c) short exits <= 1.05 x off + 0.05 s | holds | holds |
+| Q (hello/run, bench/list, bench/ep1, both modes) | 12.065 s | **9.724 s** (0.806 x plan; bar 0.97) |
+| SP-3 | | PASS, 0.026 s |
+| SP-4 | | PASS, 0.942 x off |
+
+**SP-1's verdict: `refs`.** By the ruling `kDefaultSpeculatePolicy` stays `plan`; `refs` stays
+as a selectable policy (step 11 keeps its code). For the user's decision, exit times
+lazy / eager (ratio):
+
+| probe | off | plan | refs |
+|---|---|---|---|
+| hello/run dev | 0.141 / 0.081 (1.73) | 0.086 / 0.080 (1.08) | 0.099 / 0.082 (1.21) |
+| hello/run optimized | 0.377 / 0.155 (2.42) | 0.184 / 0.158 (1.17) | 0.224 / 0.150 (1.49) |
+| bench/list dev | 1.782 (0.49) | 1.802 (0.49) | 1.637 (0.45) |
+| bench/list optimized | 2.841 (0.28) | 2.999 (0.30) | 2.394 (0.24) |
+| bench/ep1 dev | 2.60 | 2.68 | 2.24 |
+| bench/ep1 optimized | 4.14 | 4.32 | 3.13 |
+| bench/ep optimized | 47.9 | 49.86 | 48.88 |
+| unused speculative CPU, ep1 / ep at -O2 | 0 | 7.4 / 47.5 s | 2.5 / 47.8 s |
+
+`refs` wins Bench's short and small runs (no wasted work on units the run never reaches first)
+and loses on Hello: its graph is built on thread 1 after `main` (the whole module's reference
+graph), and Hello's run after `main` is about 100 ms, so for its first tens of milliseconds
+`refs` speculates nothing.
+
+### Hello: where the lazy time goes (ruling item 4)
+
+LZ-S on `hello/run` still fails: under `plan` 1.08 dev (a pass in this session, 1.19 in the
+first one) and 1.17 optimized; under `refs` 1.21 and 1.49. Breakdown from the unit logs of the
+default session (`20261217-002239-s15-default`, five runs per row, medians;
+`hello_breakdown.py`):
+
+| | dev lazy | dev eager | -O2 lazy | -O2 eager |
+|---|---|---|---|---|
+| exit | 0.090 s | 0.076 s | 0.188 s | 0.150 s |
+| to `main` (log epoch to `main` row) | 10.0 ms (2 start units) | 40.6 ms (74 units on 8 threads) | 16.0 ms | 114.7 ms (65 units) |
+| first calls | 32: 6 lowered on demand, 25 held, 1 joined | 0 | 23: 5 on demand, 14 held, 4 joined | 0 |
+| pause total | 41.0 ms | 0 | 136.6 ms | 0 |
+| of it: lowered on demand | 30.9 ms (5.2 calls) | | 89.4 ms (5.6 calls) | |
+| of it: joined (waiting for a speculative job) | 5.2 ms (0.8) | | 42.0 ms (3.0) | |
+| of it: held (link and publish only) | 3.5 ms (26.0) | | 2.9 ms (14.4) | |
+
+Per call (medians): scheduler hand-off 0.02 ms; link and publish (the per-unit symbol check, the
+RuntimeDyld link, the stack map section, unwind registration, listeners, slot stores) 0.11 ms
+(dev) and 0.17 ms (-O2); lowering a tiny unit on demand 0.95 ms (dev) and 2.68 ms (-O2). The
+fixed per-unit cost of all of Hello's first calls (hand-off plus link and publish) is about 4 ms
+of the 41 / 137 ms. The pauses are dominated by **one large unit** that `main` calls about 2.5 ms
+(dev) / 4.5 ms (-O2) after it starts, before any speculative thread reaches it in plan order:
+1,021 ops, 35.1 ms at -O0; 911 ops, 71.8 ms at -O2. And at -O2 by three units that speculative
+jobs (nice 10) were lowering when `main` called them (20.6, 26.6 and 2.2 ms). Eager lowers all
+of these in parallel on 8 threads before `main` (the 115 ms of its time to `main` at -O2).
+
+A `perf record` of `ecoc hello.mlir -emit=jit -opt` (`hello/lazy.data`, `eager.data`, 20 kHz)
+agrees: lazy 12.2 k samples (608 ms of CPU), of which thread 0 87 ms, the three speculative
+threads about 140 ms each, and the mutator thread (parse, pipeline, `main`) 33 ms; eager 16.3 k
+samples (813 ms) over 8 threads at 70-125 ms each. LLVM here has no frame pointers, so the call
+graphs do not attribute time to the engine's stages; the stage times come from the unit log.
+
+**Conclusion:** no cheap, safe reduction of the per-unit fixed cost falls out: the fixed cost is
+about 10 % of Hello's pauses. What separates lazy from eager on Hello is the serial lowering, on
+the critical path, of one large unit called right after `main` (and at -O2 of units joined at
+nice 10), while eager spreads the same work over 8 threads before `main`. Levers beyond 06's
+contract, for the master: starting speculation before `main` (after the start-up units are
+published), which 06's design does not allow (speculation runs after `main` only); running a job
+a first call joins at normal priority (`kSpeculativeNice` is set once per thread and cannot be
+lowered back unprivileged, RLIMIT_NICE 0); splitting a large unit (not 06's to change). Nothing
+was built; no bar was weakened.
+
+### Final legs of this round (each once, `legs4/`)
+
+elm 1933/1933 default (96.17 s), `ECO_RUN_SPECULATE=off` (99.05 s), `--eager`, cap 0; stress
+115/115 default, eager, cap 0, a 256 KiB nursery; codegen 527/527; Jit 32/32; Unit 38/38; TSan
+driver `ok`, no warning. AOT objects hash-identical to step 0 (`aot/round2`); the canary, the
+licence check and `check-jit-symbols` pass (rc 0).
+
+### Step 11
+
+`refs` kept (SP-1 chose it); `kDefaultSpeculatePolicy` stays `plan` by the ruling, for the
+user to decide. HEAP_103 names the three policies. Acceptance 9 stays with 07: its requirements
+row now states the exact comparison.
+
+## 06 review fixes (2026-12-17, carried out by sub-plan 07)
+
+An independent review of this plan's code (`/tmp/ecorun/06-review/REVIEW.md`, findings S1-S12)
+was handed to sub-plan 07 by the master, with rulings. Each finding was checked against the code
+first; where a test was practical it was written and failed first (`/tmp/ecorun/07/rv-before-*.txt`:
+UnitScheduler 4 of 20 failed, two of them by hanging until the alarm; JitSpec 2 of 17;
+BeforeExitHook 1 of 4), then passed after the fix (`rv-after-*.txt`: 20/20, 17/17, 4/4).
+
+| finding | verdict | what was done | test |
+|---|---|---|---|
+| S1 absorbed fatal may leave a shared MLIR lock held | confirmed as a design gap (no instance seen) | absorption is limited to the backend stage: `eco::inUnitBackendStage()` (`EcoUnitLowering.{h,cpp}`, a thread-local set from after translation until the object is made, where the job touches only its own LLVMContext, TargetMachine and module); `absorbSpeculativeFatal` returns elsewhere, so a fatal error of a speculative job while cloning from or translating out of the shared MLIRContext ends the run as on demand (one line, 125). HEAP_103 and SYS_009 say so | `JitSpec/FatalParks` now raises a real LLVM fatal error in the backend (an AVX-512 intrinsic the pinned x86-64-v3 target cannot split at -O0) in an uncalled unit: absorbed, result exact; `JitSpec/FatalBackendOnDemandEnds125` (the same unit called: 125 and the line); `JitSpec/FatalBeforeBackendEnds125` (the old hook-raised fatal, before stage 1: now 125, failed first with status 0) |
+| S2 call after finishForExit of a unit whose speculative job was cancelled hangs | confirmed (hung until the alarm) | `demand` waits for Published **or** "not made for a call" (closing and NotStarted, Held, or InProgress speculative with no call joined) and then calls the after-exit handler (line, 125) | `UnitScheduler: a call of a cancelled job's unit after exit ends with 125` (retired 2026-12-18: it assumed `finishForExit` had begun after a 100 ms sleep, a host-load race) |
+| S3 finishForExit does not wait for the refs graph build | confirmed | the build counts in `inFlight_`; `finishForExit` sets `refsCancel_`; `SpeculationOptions::buildRefs` takes the cancel flag, passed to `buildUnitRefs(facts, plan, cancel)` and `referencedUnits(..., cancel)` (checked per unit); a result finished after closing is dropped | `UnitScheduler: finishForExit waits for the refs graph build` |
+| S4 finishForExit on a compile thread waits for itself | confirmed (hung until the alarm) | on one of the scheduler's compile threads inside an item, `finishForExit` waits for every item but its own. eco-run: `finishRun` checks it is not on a compile thread (`eco-run: internal error: ...`, 125); its late-failure and fatal paths end by `_Exit` and never call `finishForExit` | `UnitScheduler: finishForExit on a compile thread returns` |
+| S5 speculative nice absolute | confirmed | `setSpeculativePriority` sets min(19, own nice + `kSpeculativeNice`) | `JitSpec/Priority` relative, plus a leg started at nice 12 (expects 19; failed first: 12) |
+| S6 file reads and notify storms under the scheduler mutex | file reads confirmed; storm not measured | `admit` reads only a cached atomic; the new `SpeculationOptions::refreshAdmission` re-reads the files (at most every 100 ms, one reader) on speculative threads without the mutex, after each job and while a budget holds them back. **Not done (limitation):** a separate condition variable for thread 0; with S at most 3 by default the `notify_all` wakes at most 3 speculative threads | none (no deterministic test without a hook) |
+| S7 memory reading ignores the process's own cgroup | confirmed | `cgroupMemoryHeadroom(root, procSelfCgroup)` follows the `0::<path>` line of `/proc/self/cgroup` and takes the smallest `memory.max - memory.current` up to the root; `availableMemoryBytes` uses it. **Limitation:** cgroup v1 is not read | `JitSpec/CgroupMemory` (a fake hierarchy) |
+| S8 `std::bad_alloc` on a speculative thread terminates | confirmed (`terminate called after throwing an instance of 'std::bad_alloc'`) | `runSpeculative` catches `std::bad_alloc` from `Lower` as a failed speculative lowering; the refs build catches it as "no graph". `llvm::install_out_of_memory_new_handler` was **not** installed: it is process-wide and would turn the mutator's and `StackMap`'s own `std::bad_alloc` handling into LLVM bad-alloc reports. Limitation: an exception unwinding through LLVM frames built without exceptions runs no destructors there | `UnitScheduler: bad_alloc in a speculative job is absorbed` |
+| S9 a second exiting thread skips the hook's wait | confirmed | `eco_run_before_exit_hook` has three states (0, 1 running, 2 done): a concurrent caller waits (`atomic::wait`) until it is done; a nested call from the hook returns at once. Canary: M1 audited, census `e8081f50a107` | `BeforeExitHook: a concurrent caller waits for the hook` |
+| S10 the hook can race engine destruction | confirmed as possible for hosts that destroy the engine | `gRunningMutex`: the hook holds it while it uses the running engine; `~LazyEngine` stops speculating, then clears `gRunning` and the hook under it before anything is freed. eco-run never destroys its engine | none (a race needing a destroying host and a concurrent exit) |
+| S11 seeds' references outrank later anchors under refs | confirmed by reading | recorded only (no caller seeds before 13) | |
+| S12.1 joined job at exit | gap confirmed | test added | `UnitScheduler: a joined job at exit is finished and published` |
+| S12.2 joined job that fails or is absorbed | gap confirmed | tests added | `... a joined job that fails is lowered on demand`, `... a joined job whose thread absorbs a fatal is lowered on demand` |
+| S12.4 `JitSpec/Joined` timing | confirmed | the hook waits until the first call joined (polled through the new `LazyEngine::speculationNote(unit)`, a query of the scheduler's note), no sleep | `JitSpec/Joined` |
+| S12.7 `ExitCancels` could pass with no cancellation | confirmed | the first speculative job after the test arms a hold waits in `unitBegins` while `finishForExit` starts; the case asserts `specCancelled >= 1` | `JitSpec/ExitCancels` |
+| S12.3 thread roles in the TSan driver, S12.5 1-CPU runners | not in the ruling | not done | |
+
+Re-run after the fixes, each once: see sub-plan 07's report (Jit, Unit, BeforeExitHook legs and
+the TSan driver).
+
+## Acceptance 9, evaluated by sub-plan 07 (2026-12-17)
+
+Under `eco-run` (`build` preset, exit statistics on), optimized-mode Bench MLIR, default threads,
+one run each (`/tmp/ecorun/07/gc/gc.log`), `Major GC cycles` / `Objects promoted`:
+
+| probe | level | `--speculate=off` | default (`plan`) |
+|---|---|---|---|
+| `bench/ep1` | -O0 | 0 / 100 | 0 / 100 |
+| `bench/ep1` | -O2 | 0 / 100 | 0 / 100 |
+| `bench/ep` | -O0 | 0 / 196 | 0 / 196 |
+| `bench/ep` | -O2 | 0 / 196 | 0 / 196 |
+
+The major counts (and the promoted counts) are equal in every pair: **acceptance 9 holds.**
+
+## Default policy `refs` (2026-12-17, the user's decision U10)
+
+The user chose `refs` as the default policy, SP-1's verdict on Bench and, in the final measurements
+(index, "Final measurements (2026-12-17, LLVM without assertions)", item 5), with the compiler
+included (Q(refs) / Q(plan) = 0.940). `kDefaultSpeculatePolicy` is now `SpeculatePolicy::Refs`
+(`EcoSpeculation.h`); `--help` derives its text from the constant. `plan` stays selectable
+(`--speculate=plan`, `ECO_RUN_SPECULATE=plan`). The sections above, written while `plan` was the
+default, keep their text as the record of what was measured then. No test asserted the default
+itself: the tests that need `plan` name it with `--speculate=plan` or `SpeculatePolicy::Plan`.
+
+## Bounded speculation (2026-12-17)
+
+The user's change after the diagnostic experiment (`/tmp/ecorun/spec/RESULTS.md`): under `refs`
+(3 speculative threads at the default 8 compile threads) Bench speculated the whole program, about
+6,620 units and 41 CPU-s lasting about 14 s after `main`, of which about 55 were ever used, and the
+jit-core run time was 1.18 x AOT against 1.02 with speculation off. The program thread does
+13-29 % less work per CPU-second while speculative threads run (hardware sharing; inferred), so
+only less concurrent speculative work helps. Speculation now follows what the program calls and
+goes quiet when the program stops reaching new code. The thread counts are unchanged (the user's
+ruling: `effectiveJitThreads`, `kDefaultJitThreadsCap` and `speculativeThreadCount` untouched).
+Evidence, scripts and raw data: `/tmp/ecorun/bound/` (`raw/rows.log`, `raw/self.log`,
+`raw/probe.log`, `raw/peak-*.json`, `raw/startup-{old,new}.csv`, `bin/`). Every row
+`llvm_assertions=OFF`, on this container (i5-12600H, 12 CPUs as lscpu shows them: 12 cores, one
+thread each).
+
+### Design as built
+
+- **Reach (policy `refs`).** `SpeculationOptions::reach` (`EcoUnitScheduler.h`):
+  `UnitScheduler::noteReferencesLocked` offers a unit only at depth `withinSpeculationReach(depth,
+  reach)`. Depth 1 is a unit referred to by a unit a first call published (a start-up unit, or a
+  seed, counts as one); a held unit's references are offered at its depth + 1. A first call of a
+  held unit publishes it with a new anchor and offers its references at depth 1 again, so the reach
+  is re-armed from what the program really called. `plan` has no reference graph, so the reach
+  does not apply to it.
+- **Quiet stop (every policy).** `UnitScheduler::demand` records the time of every first call after
+  `main` (a demand of a unit not yet published: lowered on demand, held, or joined) and wakes the
+  speculative threads. `takeSpeculative` starts no new job once the quiet window has passed since
+  the latest first call: `speculationQuietWindow(firstCallSinceMain, quiet, quietPercent)` =
+  max(`quiet`, `quietPercent` % of the time from `main` to that first call), tested by
+  `speculationArmed`. A quiet speculative thread waits on the queue condition variable without a
+  timeout; the next first call notifies it. Jobs in flight finish (held, not cancelled). Until the
+  first first call after `main` speculation is armed (a program's `main` makes its first calls
+  within microseconds; this also keeps the engine tests that speculate before any call as they
+  were). Exit is unchanged: `finishForExit` drains a quiet scheduler at once.
+- **Priority fix.** `SpeculationOptions::enterSpeculativeRole` runs once on each speculative
+  thread, without the mutex, before any speculative work; the engine passes
+  `setSpeculativePriority`. Before, the priority was lowered inside `LazyEngine::lowerUnit`, so
+  under `refs` the reference-graph build on speculative thread 1 ran at nice 0 (about 5 ms on
+  Bench; the call in `lowerUnit` and its thread-local flag are gone).
+- **Constants** (`EcoSpeculation.h`): `kSpeculationReach` = 3, `kSpeculationQuiet` = 100 ms,
+  `kSpeculationQuietPercent` = 10. The scheduler's defaults bound nothing; only the engine passes
+  the constants. No switch, variable or hook: the tuning build that read `ECO_TUNE_*` variables was
+  scratch only (`bin/eco-run-tune`; the shipped `eco-run` has no such string).
+- **Hit-rate governor: not built.** Reach and quiet stop met both targets.
+
+### How the constants were chosen
+
+From unit logs of old `refs` (`ECO_RUN_UNIT_LOG`; `bin/ulog2.py`, `bin/quietsim.py`):
+
+- Distance of each first call from the units called before it: Bench `json` 77 at 1, 7 at 2;
+  the compiler self-build (14,420 first calls) 87.8 % at 1, 99.6 % within 2, 100 % within 4.
+- First-call timeline: Bench `json` makes all its warm-up first calls within 0.69 s of `main`, then
+  none until its exit report (16 s later). The self-build keeps making first calls for 122 s; a
+  fixed 100 ms window would leave speculation off for 57.6 s of it, max(100 ms, 10 % of the time
+  since `main`) for 5.8 s.
+
+Then measured with the tuning build (self-build optimized, one run each; jit-core 26 workloads x
+3 processes):
+
+| reach / quiet | self-build wall s | spec units | spec CPU-s | unused CPU-s | pauses s | jit-core / AOT |
+|---|---|---|---|---|---|---|
+| old `refs` (unbounded, no quiet) | 139.28, 139.25 | 60,472 | 364 | 252 | 51.3 | 1.180 |
+| unbounded, 100 ms / 10 % | 133.34 | 59,189 | 333 | 221 | 47.3 | 1.056 |
+| 3, 100 ms / 10 % | 142.03 | 37,089 | 212 | 115 | 63.6 | 1.070 |
+| 2, 100 ms / 10 % | 146.75 | 34,754 | 191 | 99 | 68.8 | 1.070 |
+| 2, 100 ms / 0 % | 149.27 | 34,692 | 193 | 102 | 70.6 | |
+| 1, 100 ms / 10 % | 161.23 | | | | | |
+| `--speculate=off` | 207.38, 207.40 | 0 | 0 | 0 | | 1.025 |
+
+The quiet stop is what brings jit-core under the bar (unbounded reach with it: 1.056). The reach
+trades the self-build's wall time against wasted CPU: 3 is the smallest reach within 5 % of old
+`refs` (+2.0 % in tuning, +2.8 % in the final rows) and halves the unused speculative work; 2 costs
+5.4 %, 1 costs 16 %. Unbounded reach with the quiet stop was the fastest self-build (133.3 s) but
+keeps 221 CPU-s of unused work; it is the other end of the curve, for the user's choice. The 10 %
+term is worth 2.5 s at reach 2 (146.8 against 149.3 s). 100 ms was not varied in measurement (the
+timeline model puts the end of Bench's speculation about 0.1 s after its warm-up; a shorter
+window gains little there and cuts the compiler's short gaps).
+
+### Before / after (final rows: `bin/eco-run-old` = the tree before, `bin/eco-run-new` = this change)
+
+(a) jit-core run time / AOT (`bin/peak.sh`, run.mjs `--warmup 1 --runs 5 --processes 3`, figure =
+median of the 3 process medians; spread = geomean of the min / max process medians against AOT):
+
+| CPUs | row | overall | spread | > 1.10 | max 1-min load in row |
+|---|---|---|---|---|---|
+| 12 | AOT | 1.000 | 0.982-1.028 | 0 | 2.16 |
+| 12 | off | 1.025 | 1.003-1.049 | 2 | 4.27 |
+| 12 | old `refs` | 1.180 | 1.147-1.233 | 23 | 5.33 |
+| 12 | **new `refs`** | **1.071** | 1.049-1.100 | 4 | 3.28 |
+| 4 (`taskset -c 0-3`) | AOT | 1.000 | 0.976-1.023 | 0 | 3.00 |
+| 4 | off | 1.012 | 0.988-1.044 | 1 | 2.15 |
+| 4 | old `refs` | 1.049 | 1.025-1.104 | 7 | 2.93 |
+| 4 | new `refs` | 1.024 | 1.006-1.044 | 2 | 2.73 |
+
+Pinned rows: the whole run.mjs process tree under `taskset -c 0-3` (AOT build and runs too);
+eco-run then reports 4 compile threads and the unit log `spec_threads=1` (`availableCpus` follows
+the affinity mask). lscpu shows CPUs 0-3 as four distinct cores; the container shows no SMT
+siblings (the host's mapping of vCPUs to P/E cores and hyperthreads is not visible here). Every
+row's 1-minute load passed 2 at some point: it is the rows' own threads (as in the experiment,
+the off and AOT rows too); no other process was seen.
+
+(b) Bench `json=25000 --warmup 262 --runs 10` (`bin/specprobe.sh`, unit log): old `refs` 6,621
+speculative units, 41.4 CPU-s, 55 used, last speculative job 13.9 s after `main`; new `refs` 481
+units, 3.8 CPU-s, 51 used; the warm-up's speculation ends 0.77 s after `main` (its last first call
+0.64 s), then none until the exit report's first calls at 15.9 s re-arm it (154 jobs, cancelled at
+exit; exit wait 0.4 ms). Median run 58.5 ms old, 59.5 ms new.
+
+(c) compiler self-build, optimized, under eco-run (`bin/selfbuild.sh`, the final round's
+`compiler/self` command): off 207.38 / 207.40 s; old `refs` 139.28 / 139.25 s; new `refs`
+143.02 / 143.29 s (+2.8 %, within the 5 % target). Speculative CPU 364 -> 215 s, unused 252 ->
+116 s, lazy pauses 51.3 -> 64.3 s, peak RSS 10.67 / 10.74 -> 10.46 / 10.51 GB. Every output
+equals `eco-compiler-boot.mlir` (sha256 `6df292a9630215d1`).
+
+(d) start-up (`bin/startup.py`, the final round's harness, lazy, medians of 5; old -> new): to
+`main` / first output / exit s: `hello/run` dev 0.034 / 0.074 / 0.084 -> 0.029 / 0.077 / 0.091,
+optimized 0.032 / 0.177 / 0.184 -> 0.035 / 0.172 / 0.183; `bench/list` dev 0.994 / 1.166 /
+1.183 -> 0.983 / 1.128 / 1.158, optimized 1.205 / 1.647 / 1.676 -> 1.229 / 1.689 / 1.713;
+`bench/ep1` dev 0.991 / 1.660 / 1.703 -> 1.002 / 1.670 / 1.704, optimized 1.269 / 2.372 / 2.399
+-> 1.243 / 2.356 / 2.396. The differences are within the runs' spread (e.g. `hello/run` dev exits
+0.076-0.085 old, 0.078-0.095 new; `bench/list` optimized moves its time to `main`, which
+speculation does not touch, by the same 0.024 s); output digests equal.
+
+(e) SP-3 exit wait: self-build 0.76 / 1.46 ms (old 189-274 ms); start-up probes at most 4.8 ms;
+`json` 0.4 ms. Bound 0.5 s: PASS.
+
+-O0 confirmation (information): see the next subsection.
+
+### -O0 confirmation (information; the constants were tuned at -O2)
+
+jit-core against AOT built with `eco-boot-native -O=0` from the same `bench-opt.mlir`
+(`bin/peak-o0.sh`, `bin/wrap-o0.sh`), eco-run with `-O0`: old `refs` 1.157 (spread 1.139-1.193,
+22 workloads > 1.10), new `refs` **1.045** (1.028-1.071, none > 1.10). Self-build optimized MLIR
+with `eco-run -O0`, one run each: old `refs` 145.11 s (speculative 110 CPU-s, unused 77, pauses
+9.8 s), new `refs` 147.72 s (+1.8 %; 57 / 30 CPU-s, pauses 17.7 s); output identical. No
+regression at -O0, so no per-level constant.
+
+### Tests (written first where deterministic)
+
+`test/jit/UnitSchedulerTest.cpp`: `refs speculates only within reach of first calls` (a chain,
+reach 2, re-armed by a held unit's first call), `speculation goes quiet without first calls and
+re-arms` (plan, 150 ms window: the job in flight ends held, no new job, a first call re-arms,
+exit drains at once), `the speculative role is entered before any speculative work` (the callback
+before the graph build and each thread's first job, once per thread 1..S, never on 0 or above S)
+- all three failed on the interface-only build (`/tmp/ecorun/bound/legs/unit-before.txt`: 3 of
+24 failed) and pass now; `bound decisions (armed, within reach)` tests the pure functions
+(`speculationQuietWindow`, `speculationArmed`, `withinSpeculationReach`) and `speculation is armed
+until the first call after main` guards that choice: neither was seen failing (the pure functions
+were written with the header; the second describes the unchanged behaviour before a first call).
+The TSan driver (`test/jit-scheduler-tsan/scheduler_race.cpp`) gains bounded rounds (refs with
+reach 1 or 2 checked against the graph, plan and refs with a 100-200 us quiet window so speculation
+goes quiet and re-arms many times) and checks that a thread enters the speculative role at most
+once. No existing test was changed.
+
+### Tried and rejected
+
+- Reach 1 and 2 (16 % and 5.4 % slower self-build); a fixed 100 ms window without the 10 % term
+  (2.5 s slower at reach 2); unbounded reach with the quiet stop (fastest, 133.3 s, but 221 CPU-s
+  unused: the user's alternative if wall time matters more than waste).
+- Counting only calls of never-lowered units as re-arming (held hits excluded): not built; it would
+  switch speculation off exactly when it is paying.
+- A hit-rate governor: not needed by the data.
+
+## Wrappers transparent, calls beyond the first step (2026-12-18)
+
+The user's choice from the static speculation-prediction study
+(`plans/eco-run-static-speculation-prediction.md`, techniques 4.1 and 4.2 combined by depth). Data,
+rules, raw rows and the patch as measured: `benchmarks/spec-predict-loop.md` and
+`benchmarks/spec-predict-loop/04-wrappers-depth/` (`NOTES.md`, `results.md`).
+
+### The rule
+
+- **Wrapper-only units are transparent.** A unit whose members are all closure wrappers or
+  saturated-call entries (`isClosureWrapperName`, `Passes.h`; the names `EcoToLLVMClosures.cpp`
+  builds from `kClosureWrapperPrefix` and `kClosureSatEntryPrefix`) is in no unit's `refs` list; a
+  reference to one counts as references to the units it refers to (its wrappers' targets),
+  followed through further such units. Such a unit is lowered on its first call only. Passing
+  through it adds no reference step. A unit that also holds a wrapper's target is ordinary.
+- **Depth-dependent edge kinds.** Offers at depth 1 (the references of a unit a first call
+  published, a start-up unit, or a seed) come from the graph over every symbol graph edge kind:
+  calls, closure creations (the `addressof` of an evaluator descriptor), other addresses taken, and
+  the functions globals' initialisers name. Offers at depths 2 and 3 (the references of a held
+  unit) come from a second graph over `kSpeculationDeepEdgeKinds` = `Call | CallMismatch` only
+  (`EcoUnitPlan.h`), so a closure created by code that has only been speculated is not followed.
+  A first call of a held unit still publishes it and offers its depth-1 list afresh.
+- **Unchanged:** `kSpeculationReach` = 3, the quiet stop, the queue order (anchor, depth, unit id),
+  seeds, policy `plan`, the unit plan (CGEN_106), cache keys, AOT output, and the unit log's `refs`
+  (`buildUnitRefs` over every kind).
+
+### Code
+
+- `referencedUnits` (`EcoSplit.{h,cpp}`) and `buildUnitRefs` (`EcoUnitPlan.{h,cpp}`) take an
+  edge-kind set (default `symgraph::AllEdgeKinds`, `EcoSymbolGraph.h`); a global is entered only
+  over `Address`, so the call-only set enters none.
+- `buildSpeculationRefs(facts, plan, cancel, edgeKinds)` (`EcoUnitPlan.{h,cpp}`): `buildUnitRefs`
+  with wrapper-only units contracted.
+- Scheduler: `SpeculationOptions::buildDeepRefs` (optional), built right after `buildRefs` on
+  speculative thread 1 under the same rules (unlocked, `cancel`, `std::bad_alloc` drops both);
+  `offerRefsLocked` reads `refs_` at depth 1 and `deepRefs_` deeper (`refs_` at every depth when
+  no deep builder was given). No new lock, wait or thread role.
+- Engine (`EcoLazyEngine.cpp`): `buildRefs` = `buildSpeculationRefs` over every kind,
+  `buildDeepRefs` = over `kSpeculationDeepEdgeKinds`.
+- Tests: `JitSpec/RefsWrappersGraph`, `JitSpec/RefsWrappersRun`, `JitSpec/RefsDeepGraph`,
+  `JitSpec/RefsDeepEdgeKinds`, `JitSpec/RefsDeepRun` (`test/jit/JitSpeculationTest.cpp`) and
+  `UnitScheduler: refs follows the deep graph beyond the first step`
+  (`test/jit/UnitSchedulerTest.cpp`).
+- Docs: HEAP_103, `design_docs/theory/backend/native-drivers.md` (The JIT), `docs/eco-run.md`,
+  `docs/options.md`.
+
+### Measured (llvm_assertions=OFF, 12 CPUs; against the tree before)
+
+| | before | after |
+|---|---|---|
+| optimized compiler self-build wall (mean of 2) | 143.16 s | 137.98 s |
+| its speculative units / never called | 36,940 / 27,626 | 16,117 / 7,623 |
+| its wasted speculative CPU-s | 116.5 | 70.5 |
+| jit-core against AOT (26 workloads, -O2) | 1.071 | 1.052 |
+| ten Bench workloads: speculative units / unused | 3,742 / 3,218 | 1,421 / 1,049 |
+| Hello at -O2 (`hello/run:opt`), median exit | 0.183 s | 0.195 s |
+
+The study's acceptance rule failed this rule only on that Hello probe (by 3 ms over its limit of
+0.192 s); the user accepted that cost. Outputs were identical in every row. Rules that cut further
+(direct calls at every depth; closure creations only where the closure is applied, plus cold
+arms) were slower on the self-build and on Hello.

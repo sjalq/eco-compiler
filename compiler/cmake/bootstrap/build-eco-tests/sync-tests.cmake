@@ -1,18 +1,12 @@
-# The native test project needs its own copy so the module crawler never visits
-# both a symlink to the compiler tests and the original test directory.
-cmake_minimum_required(VERSION 3.20)
-if(NOT IS_DIRECTORY "${SOURCE}" OR NOT DEST OR "${SOURCE}" STREQUAL "${DEST}")
-    message(FATAL_ERROR "Expected the test source tree and a distinct destination")
-endif()
-file(MAKE_DIRECTORY "${DEST}")
-file(GLOB_RECURSE wanted RELATIVE "${SOURCE}" "${SOURCE}/*.elm")
-list(REMOVE_ITEM wanted ${EXCLUDE})
-file(GLOB_RECURSE previous RELATIVE "${DEST}" "${DEST}/*.elm")
-foreach(path IN LISTS previous)
-    if(NOT path IN_LIST wanted)
-        file(REMOVE "${DEST}/${path}")
+# Copies SOURCE (compiler/tests) to DEST (build-eco-tests/tests), minus the ;-list EXCLUDE of paths relative
+# to SOURCE. Copies, not links: elm's module crawl would see linked modules twice. Run by eco-elm-tests.
+cmake_minimum_required(VERSION 3.21)  # script mode: sets policies (CMP0057 IN_LIST); 3.21 for file(COPY_FILE)
+file(REMOVE_RECURSE "${DEST}")
+file(GLOB_RECURSE _files RELATIVE "${SOURCE}" "${SOURCE}/*")
+foreach(f ${_files})
+    if(NOT f IN_LIST EXCLUDE)
+        get_filename_component(_dir "${DEST}/${f}" DIRECTORY)
+        file(MAKE_DIRECTORY "${_dir}")
+        file(COPY_FILE "${SOURCE}/${f}" "${DEST}/${f}")
     endif()
-endforeach()
-foreach(path IN LISTS wanted)
-    configure_file("${SOURCE}/${path}" "${DEST}/${path}" COPYONLY)
 endforeach()

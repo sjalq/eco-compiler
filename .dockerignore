@@ -48,7 +48,7 @@ Dockerfile
 
 # Documentation and plans (not needed for build)
 *.md
-# Shipped in every bundle and required at configure time by the JVM backend.
+# ...except the notices runtime/jvm packs into eco-runtime.jar (its configure requires the file)
 !THIRD_PARTY_NOTICES.md
 plans/
 
