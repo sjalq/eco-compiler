@@ -43,6 +43,7 @@ const char *kProbeIR = R"ir(
 ; probe-op: MemcpyOp llvm.memcpy
 ; probe-op: MemsetOp llvm.memset
 ; probe-op: ByteSwapOp llvm.bswap
+; probe-op: FshrOp llvm.fshr
 ; probe-op: MaximumOp llvm.maximum
 ; probe-op: MinimumOp llvm.minimum
 ; probe-op: PtrMaskOp llvm.ptrmask
@@ -84,6 +85,9 @@ define i32 @probe_ctpop32(i32 %x) { %r = call i32 @llvm.ctpop.i32(i32 %x)
   ret i32 %r }
 define i64 @probe_bswap(i64 %x) { %r = call i64 @llvm.bswap.i64(i64 %x)
   ret i64 %r }
+define i32 @probe_rotr32(i32 %x, i32 %count) {
+  %r = call i32 @llvm.fshr.i32(i32 %x, i32 %x, i32 %count)
+  ret i32 %r }
 define ptr @probe_ptrmask(ptr %p) { %r = call ptr @llvm.ptrmask.p0.i64(ptr %p, i64 -8)
   ret ptr %r }
 define void @probe_memcpy(ptr %d, ptr %s, i64 %n) {
@@ -126,6 +130,7 @@ declare double @llvm.minimum.f64(double, double)
 declare i64 @llvm.ctpop.i64(i64)
 declare i32 @llvm.ctpop.i32(i32)
 declare i64 @llvm.bswap.i64(i64)
+declare i32 @llvm.fshr.i32(i32, i32, i32)
 declare ptr @llvm.ptrmask.p0.i64(ptr, i64)
 declare void @llvm.memcpy.p0.p0.i64(ptr, ptr, i64, i1)
 declare void @llvm.memset.p0.i64(ptr, i8, i64, i1)
