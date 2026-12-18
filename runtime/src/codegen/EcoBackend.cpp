@@ -1468,7 +1468,7 @@ void internalizeAndDCE(Module &m, ArrayRef<std::string> keep) {
 // plan, but capacity hoisting inserts a conditional eco_ensure_nursery_slow
 // before calls to it in uncovered callers (and keeps its checked allocs if
 // hoisting is off).
-static bool resolutionMayChange(const CallBase &cb) {
+static bool reresolveCallMayCollect(const CallBase &cb) {
     const Function *f = cb.getCalledFunction();
     if (!f)
         return !cb.isInlineAsm();
@@ -1493,7 +1493,7 @@ static bool noGcPointSince(Value *prev, Instruction *at) {
             if (&inst == prev)
                 return true;
             if (auto *cb = dyn_cast<CallBase>(&inst))
-                if (resolutionMayChange(*cb))
+                if (reresolveCallMayCollect(*cb))
                     return false;
         }
         if (auto *arg = dyn_cast<Argument>(prev))
@@ -3153,7 +3153,7 @@ static CallInst *earlierStringDataRead(Function *marker, CallInst *at) {
                 continue;
             if (cb->getCalledFunction() == marker && cb->getArgOperand(0) == str)
                 return cast<CallInst>(cb);
-            if (resolutionMayChange(*cb))
+            if (reresolveCallMayCollect(*cb))
                 return nullptr;
         }
         bb = bb->getUniquePredecessor();

@@ -151,15 +151,11 @@ inline void initHeaderForTag(Header* hdr, Tag tag, size_t size) {
         GC_STATS_TLH_RECORD_ALLOC(size, tag);
         return;
     }
-    // String view constructors publish the logical length after allocation.
-    // A wrapper for a Hashed value keeps its header count at zero (HEAP_089).
-    const bool zeroCount = tag == Tag_StringSlice || tag == Tag_StringRope ||
-                           tag == Tag_StringUtf8View || tag == Tag_Hashed;
-    if (zeroCount || headerSizeIsBytes(tag)) {
+    if (headerSizeIsBytes(tag)) {
         zeroNewObject(hdr, size);
         Header h{};
         h.tag = tag;
-        h.size = zeroCount ? 0 : static_cast<u32>(size);
+        h.size = static_cast<u32>(size);
         std::memcpy(hdr, &h, sizeof(Header));
         GC_STATS_TLH_RECORD_ALLOC(size, tag);
         return;

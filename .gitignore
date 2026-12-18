@@ -1,6 +1,5 @@
 build/
 build-*/
-!compiler/cmake/bootstrap/build-*/
 stats-*/
 worktrees/
 debug/
